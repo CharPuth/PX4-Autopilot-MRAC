@@ -67,13 +67,13 @@ public:
 	HydroAllocator();
 	~HydroAllocator() override;
 
-	/** @see ModuleBase */
+	/** 参见 ModuleBase */
 	static int task_spawn(int argc, char *argv[]);
 
-	/** @see ModuleBase */
+	/** 参见 ModuleBase */
 	static int custom_command(int argc, char *argv[]);
 
-	/** @see ModuleBase */
+	/** 参见 ModuleBase */
 	static int print_usage(const char *reason = nullptr);
 
 	bool init();
@@ -86,11 +86,11 @@ private:
 
 	struct NfParams {
 		float KL;
-		float v2; // v**2
+		float v2; // 速度平方
 		float alpha0;
 		float Fx;
 		float Fz;
-		// weights for WLM solver
+		// WLM求解器权重
 		float Wx{1.0f};
 		float Wz{1.0f};
 	};

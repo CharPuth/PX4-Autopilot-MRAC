@@ -111,15 +111,15 @@ HydroAllocator::init()
 void
 HydroAllocator::parameters_update(bool force)
 {
-	// Topic: parameter_update
-	// Source: PX4 parameter system / QGroundControl parameter writes.
-	// Use: refresh HY_* parameters so actuator channel mapping, limits and mode gains follow GCS changes.
+	// 话题：parameter_update
+	// 来源：PX4参数系统 / QGroundControl参数写入。
+	// 作用：刷新HY_*参数，使执行器通道映射、限幅和模式增益跟随地面站修改。
 	if (_parameter_update_sub.updated() || force) {
-		// clear update
+		// 清除本次参数更新通知
 		parameter_update_s update;
 		_parameter_update_sub.copy(&update);
 
-		// update parameters from storage
+		// 从参数存储区更新参数
 		updateParams();
 	}
 
@@ -245,55 +245,55 @@ void HydroAllocator::Run()
 
 	parameters_update();
 
-	// Topic: hydro_torque_setpoint
-	// Source: hydro_rate_control in closed-loop STAB flow; hydro_pos_control can also publish physical torque in manual/MRAC flows.
-	// Use: desired body torque [roll, pitch, yaw] in N*m; allocator maps it into left/right hydro actuator demand.
+	// 话题：hydro_torque_setpoint
+	// 来源：闭环STAB流程中来自hydro_rate_control；手动/MRAC流程中hydro_pos_control也可能发布物理力矩。
+	// 作用：期望机体系力矩[roll, pitch, yaw]，单位N*m；分配器将其映射为左右水下执行器需求。
 	if (_hydro_torque_setpoint_sub.update(&_hydro_torque_setpoint_msg)) {
 		;
 	}
 
-	// Topic: hydro_thrust_setpoint
-	// Source: hydro_rate_control or hydro_pos_control.
-	// Use: desired body force [Fx, Fy, Fz] in N; allocator uses Fx/Fz for underwater thruster and hydrofoil allocation.
+	// 话题：hydro_thrust_setpoint
+	// 来源：hydro_rate_control或hydro_pos_control。
+	// 作用：期望机体系力[Fx, Fy, Fz]，单位N；分配器使用Fx/Fz进行水下推进器和水翼分配。
 	if (_hydro_thrust_setpoint_sub.update(&_hydro_thrust_setpoint_msg)) {
 		;
 	}
 
-	// Topic: manual_control_setpoint
-	// Source: RC/QGroundControl manual input.
-	// Use: throttle/pitch enter allocate mode 2; aux channels gate hydrofoil output.
+	// 话题：manual_control_setpoint
+	// 来源：遥控器 / QGroundControl手动输入。
+	// 作用：throttle/pitch用于分配模式2；aux通道用于控制水翼输出是否启用。
 	_manual_control_setpoint_sub.copy(&_manual_control_setpoint);
 
-	// Topic: vehicle_status
-	// Source: commander.
-	// Use: only enables hydrofoil outputs in STAB/ACRO/MANUAL, avoiding stale output in other nav states.
+	// 话题：vehicle_status
+	// 来源：commander。
+	// 作用：只在STAB/ACRO/MANUAL状态启用水翼输出，避免其它导航状态下继续使用旧输出。
 	_vehicle_status_sub.update(&_vehicle_status);
 
-	// Topic: vehicle_attitude
-	// Source: estimator attitude output.
-	// Use: current pitch angle rotates body force demand into the hydrofoil allocation frame.
+	// 话题：vehicle_attitude
+	// 来源：估计器姿态输出。
+	// 作用：使用当前俯仰角，将机体系期望力旋转到水翼分配所需坐标系。
 	_vehicle_attitude_sub.copy(&_vehicle_attitude);
 	Eulerf euler_angles(Quatf(_vehicle_attitude.q));
 	const float theta = euler_angles.theta();
 
 	hydro_allocate_message_s hydro_allocate_message_msg{0};
 
-	// ---------------- MATLAB allocation port ----------------
-	// Expect hydro_thrust_setpoint/torque_setpoint already physical (N, Nm)
+	// ---------------- MATLAB分配逻辑移植 ----------------
+	// 这里假设hydro_thrust_setpoint / hydro_torque_setpoint已经是物理量，单位分别为N和N*m。
 	const float Fx_cmd = _hydro_thrust_setpoint_msg.xyz[0];
 	const float Fz_cmd = _hydro_thrust_setpoint_msg.xyz[2];
 	const float L_cmd = _hydro_torque_setpoint_msg.xyz[0];
 	const float N_cmd = _hydro_torque_setpoint_msg.xyz[2];
 
-	// Use speed source (keep existing selection)
+	// 速度源选择：默认使用替代速度，可通过HY_SPEED_SELECT切换。
 	float v2 = _param_hy_alt_speed.get() * _param_hy_alt_speed.get();
 
 	if (_param_hy_speed_select.get() != 0) {
 		debug_vect_s debug_vect_msg;
 
-		// Topic: debug_vect
-		// Source: selected external speed estimator/debug publisher.
-		// Use: when HY_SPEED_SELECT enables measured speed, z carries V^2 for hydrofoil force calculation.
+		// 话题：debug_vect
+		// 来源：被选中的外部速度估计器 / 调试发布器。
+		// 作用：当HY_SPEED_SELECT启用实测速度时，z字段携带V^2，用于水翼力计算。
 		if (_debug_vect_sub.update(&debug_vect_msg)) {
 			float real_v2 = debug_vect_msg.z;
 
@@ -308,11 +308,11 @@ void HydroAllocator::Run()
 	const float V = sqrtf(v2);
 	(void)V;
 
-	// Parameters required by B matrix (from existing per-vehicle params)
+	// B矩阵所需参数，来自当前机体的水下执行器力臂参数。
 	const float y1 =  _params.hy_vxrt_yaw_r[0];
 	const float y2 =  _params.hy_vxrt_yaw_r[1];
 
-	// Build B and tau_cmd for hydro actuators only. Pitch moment is left to the fixed-wing tail controller.
+	// 构造水下执行器专用B矩阵和tau_cmd；pitch力矩保留给固定翼尾舵控制。
 	SquareMatrix<float, 4> B;
 	B.setZero();
 	B(0, 0) = 1.f; B(0, 1) = 1.f;
@@ -326,7 +326,7 @@ void HydroAllocator::Run()
 	tau_cmd(2) = L_cmd;
 	tau_cmd(3) = N_cmd;
 
-	// Solve u_m = B \ tau_cmd
+	// 求解 u_m = B \ tau_cmd。
 	SquareMatrix<float, 4> B_inv;
 	inv(B, B_inv);
 	Vector<float, 4> u_m = B_inv * tau_cmd;
@@ -336,12 +336,12 @@ void HydroAllocator::Run()
 	const float Fzb1 = u_m(2);
 	const float Fzb2 = u_m(3);
 
-	// Wing solve with weighted LM
+	// 使用加权LM求解左右水翼的攻角和推力。
 	_nf_params.alpha0 = theta;
 	_nf_params.KL = _param_hy_wing_kl.get();
 	_nf_params.v2 = v2;
 
-	// weights (matlab behavior)
+	// 权重设置，保持MATLAB模型行为。
 	if (Fx_cmd < 0.f) {
 		_nf_params.Wx = 0.1f;
 		_nf_params.Wz = 1000.0f;
@@ -364,7 +364,7 @@ void HydroAllocator::Run()
 	_nf_params.Fz = Fzb2;
 	optim(x[1], _nf_params);
 
-	// fill debug message
+	// 填充调试/反馈消息。
 	hydro_allocate_message_msg.thrust_xz_control[0] = Fxb1;
 	hydro_allocate_message_msg.thrust_xz_control[1] = Fzb1;
 	hydro_allocate_message_msg.thrust_xz_control[2] = Fxb2;
@@ -378,8 +378,7 @@ void HydroAllocator::Run()
 	hydro_allocate_message_msg.actuator_optimed[2] = x[0][1];
 	hydro_allocate_message_msg.actuator_optimed[3] = x[1][1];
 
-	// ---------------- actuator outputs (keep existing limiting) ----------------
-	// normalize & constrain
+	// ---------------- 执行器输出：归一化并限幅 ----------------
 	x[0][0] = math::constrain(x[0][0] / _param_hy_wing_max_a.get(), -1.f, 1.f);
 	x[1][0] = math::constrain(x[1][0] / _param_hy_wing_max_a.get(), -1.f, 1.f);
 	x[0][1] = math::constrain(x[0][1] / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
@@ -394,11 +393,11 @@ void HydroAllocator::Run()
 	hydro_servos_msg.timestamp = hrt_absolute_time();
 	hydro_servos_msg.timestamp_sample = _hydro_torque_setpoint_msg.timestamp_sample;
 
-	// GCS params:
-	// HY_FOIL_AUX selects which RC auxiliary channel enables hydrofoil output:
-	//   0=disabled, 1..6=aux1..aux6, 7=always -1, 8=always 1.
-	// HY_FOIL_AUXGAIN scales/reverses that enable channel.
-	// HY_FOIL_THR is the enable threshold; output is active only above this value in manual-like nav states.
+	// 地面站参数：
+	// HY_FOIL_AUX选择用于启用水翼输出的遥控辅助通道：
+	//   0=禁用，1..6=aux1..aux6，7=固定-1，8=固定1。
+	// HY_FOIL_AUXGAIN用于缩放或反向该启用通道。
+	// HY_FOIL_THR是启用阈值；只有在手动类导航状态且通道值高于该阈值时才输出。
 	float foil_aux;
 
 	switch (_param_hy_foil_aux.get()) {
@@ -447,15 +446,15 @@ void HydroAllocator::Run()
 	if (foil_aux > _param_hy_foil_thr.get() && (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB
 			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_ACRO
 			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL)) {
-		// HY_ALLOCATE_MODE:
-		//   0 Normal/optimized: use the nonlinear optimizer result x[][] from Fx/Fz allocation.
-		//   1 Fixed-foil: send allocated thruster force, but hold hydrofoil servos at HY_SV_L_FM/HY_SV_R_FM.
-		//   2 Manual-mix: bypass optimizer output and mix RC throttle/pitch with yaw/roll torque commands.
+		// HY_ALLOCATE_MODE：
+		//   0 正常/优化模式：使用Fx/Fz分配后由非线性优化器得到的x[][]。
+		//   1 固定水翼模式：推进器仍按分配力输出，水翼舵面固定为HY_SV_L_FM/HY_SV_R_FM。
+		//   2 手动混控模式：绕过优化器输出，用遥控throttle/pitch叠加yaw/roll力矩指令。
 		int32_t allocate_mode = _param_hy_allocate_mode.get();
 
 		if (allocate_mode == 0) {
-			// GCS params HY_RT0_IDX/HY_RT1_IDX map left/right thruster outputs to actuator_motors channels.
-			// GCS params HY_SV0_IDX/HY_SV1_IDX map left/right hydrofoil servo outputs to actuator_servos channels.
+			// 地面站参数HY_RT0_IDX/HY_RT1_IDX将左右推进器输出映射到actuator_motors通道。
+			// 地面站参数HY_SV0_IDX/HY_SV1_IDX将左右水翼舵机输出映射到actuator_servos通道。
 			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] = x[0][1];
 			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] = x[1][1];
 
@@ -463,8 +462,8 @@ void HydroAllocator::Run()
 			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] = x[1][0];
 
 		} else if (allocate_mode == 1) {
-			// GCS param HY_RT_MAX_THRUST is the physical max thrust of one underwater thruster, used for normalization.
-			// GCS params HY_SV_L_FM/HY_SV_R_FM are fixed normalized left/right hydrofoil servo commands.
+			// 地面站参数HY_RT_MAX_THRUST表示单个水下推进器最大物理推力，用于输出归一化。
+			// 地面站参数HY_SV_L_FM/HY_SV_R_FM表示左右水翼舵机固定归一化指令。
 			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] =
 				math::constrain(Fxb1 / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
 			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] =
@@ -474,10 +473,10 @@ void HydroAllocator::Run()
 			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] = _param_hy_sv_r_fm.get();
 
 		} else if (allocate_mode == 2) {
-			// GCS param HY_ALCT_MT_MAN scales manual throttle into the common thruster command.
-			// GCS param HY_ALCT_YAW_MAN scales yaw torque into differential thruster command.
-			// GCS param HY_ALCT_SV_MAN scales manual pitch into the common hydrofoil servo command.
-			// GCS param HY_ALCT_ROL_MAN scales roll torque into differential hydrofoil servo command.
+			// 地面站参数HY_ALCT_MT_MAN将手动油门缩放为推进器共同指令。
+			// 地面站参数HY_ALCT_YAW_MAN将yaw力矩缩放为推进器差动指令。
+			// 地面站参数HY_ALCT_SV_MAN将手动pitch缩放为水翼舵机共同指令。
+			// 地面站参数HY_ALCT_ROL_MAN将roll力矩缩放为水翼舵机差动指令。
 			const float man_delta_motor = _hydro_torque_setpoint_msg.xyz[2] * _param_hy_alct_yaw_man.get();
 			const float man_delta_servo = _hydro_torque_setpoint_msg.xyz[0] * _param_hy_alct_rol_man.get();
 			const float man_manual_motor = (_manual_control_setpoint.throttle + 1.f) * 0.5f * _param_hy_alct_mt_man.get();
@@ -499,29 +498,29 @@ void HydroAllocator::Run()
 		}
 	}
 
-	// Topic: hydro_motors
-	// Source: this allocator.
-	// Use: normalized left/right underwater thruster commands sent to the actuator output pipeline.
+	// 话题：hydro_motors
+	// 来源：本控制分配器。
+	// 作用：向执行器输出链路发送归一化后的左右水下推进器指令。
 	_hydro_motors_pub.publish(hydro_motors_msg);
 
-	// Topic: hydro_servos
-	// Source: this allocator.
-	// Use: normalized left/right hydrofoil servo commands sent to the actuator output pipeline.
+	// 话题：hydro_servos
+	// 来源：本控制分配器。
+	// 作用：向执行器输出链路发送归一化后的左右水翼舵机指令。
 	_hydro_servos_pub.publish(hydro_servos_msg);
 
-	// Topic: hydro_allocate_message
-	// Source: this allocator.
-	// Use: debug/feedback message containing virtual force demand and optimized actuator state; hydro_pos_control reads it for residual/MRAC support.
+	// 话题：hydro_allocate_message
+	// 来源：本控制分配器。
+	// 作用：发布虚拟力需求和优化后执行器状态，供调试以及hydro_pos_control残差/MRAC逻辑读取。
 	hydro_allocate_message_msg.timestamp = hrt_absolute_time();
 	_hydro_allocate_message_pub.publish(hydro_allocate_message_msg);
 
-	// Topic: hydro_tilt_message
-	// Source: this allocator.
-	// Use: keeps the verified published topic set available for logging/downstream tools; this branch does not compute tilt control.
+	// 话题：hydro_tilt_message
+	// 来源：本控制分配器。
+	// 作用：保留已验证代码中的话题发布接口，供日志和下游工具使用；本分支不计算倾转控制量。
 	hydro_tilt_message_msg.timestamp = hrt_absolute_time();
 	_hydro_tilt_message_pub.publish(hydro_tilt_message_msg);
 
-	// backup schedule
+	// 备用调度，防止回调丢失后模块停止运行。
 	ScheduleDelayed(100_ms);
 
 	perf_end(_loop_perf);
