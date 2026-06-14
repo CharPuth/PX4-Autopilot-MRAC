@@ -111,7 +111,9 @@ HydroAllocator::init()
 void
 HydroAllocator::parameters_update(bool force)
 {
-	// check for parameter updates
+	// Topic: parameter_update
+	// Source: PX4 parameter system / QGroundControl parameter writes.
+	// Use: refresh HY_* parameters so actuator channel mapping, limits and mode gains follow GCS changes.
 	if (_parameter_update_sub.updated() || force) {
 		// clear update
 		parameter_update_s update;
@@ -243,108 +245,36 @@ void HydroAllocator::Run()
 
 	parameters_update();
 
+	// Topic: hydro_torque_setpoint
+	// Source: hydro_rate_control in closed-loop STAB flow; hydro_pos_control can also publish physical torque in manual/MRAC flows.
+	// Use: desired body torque [roll, pitch, yaw] in N*m; allocator maps it into left/right hydro actuator demand.
 	if (_hydro_torque_setpoint_sub.update(&_hydro_torque_setpoint_msg)) {
 		;
 	}
 
+	// Topic: hydro_thrust_setpoint
+	// Source: hydro_rate_control or hydro_pos_control.
+	// Use: desired body force [Fx, Fy, Fz] in N; allocator uses Fx/Fz for underwater thruster and hydrofoil allocation.
 	if (_hydro_thrust_setpoint_sub.update(&_hydro_thrust_setpoint_msg)) {
 		;
 	}
 
+	// Topic: manual_control_setpoint
+	// Source: RC/QGroundControl manual input.
+	// Use: throttle/pitch enter allocate mode 2; aux channels gate hydrofoil output.
 	_manual_control_setpoint_sub.copy(&_manual_control_setpoint);
 
+	// Topic: vehicle_status
+	// Source: commander.
+	// Use: only enables hydrofoil outputs in STAB/ACRO/MANUAL, avoiding stale output in other nav states.
 	_vehicle_status_sub.update(&_vehicle_status);
 
+	// Topic: vehicle_attitude
+	// Source: estimator attitude output.
+	// Use: current pitch angle rotates body force demand into the hydrofoil allocation frame.
 	_vehicle_attitude_sub.copy(&_vehicle_attitude);
 	Eulerf euler_angles(Quatf(_vehicle_attitude.q));
 	const float theta = euler_angles.theta();
-
-	// 机翼折叠功能
-	const hrt_abstime now = hrt_absolute_time();
-	const float dt = math::constrain(((now - _last_run) / 1e6f), 0.0002f, 0.02f);
-
-	float foldwing_delta_a = dt / _param_hy_fdw_cta.get();
-	float foldwing_delta_b = dt / _param_hy_fdw_ctb.get();
-	float foldwing_sp_final;
-
-	float fdw_aux;
-
-	switch (_param_hy_fdw_aux.get()) {
-	case 0:
-		fdw_aux = 0;
-		break;
-
-	case 1:
-		fdw_aux = _manual_control_setpoint.aux1;
-		break;
-
-	case 2:
-		fdw_aux = _manual_control_setpoint.aux2;
-		break;
-
-	case 3:
-		fdw_aux = _manual_control_setpoint.aux3;
-		break;
-
-	case 4:
-		fdw_aux = _manual_control_setpoint.aux4;
-		break;
-
-	case 5:
-		fdw_aux = _manual_control_setpoint.aux5;
-		break;
-
-	case 6:
-		fdw_aux = _manual_control_setpoint.aux6;
-		break;
-
-	case 7:
-		fdw_aux = -1.0f;
-		break;
-
-	case 8:
-		fdw_aux = 1.0f;
-		break;
-
-	default:
-		fdw_aux = 0;
-	}
-
-	fdw_aux *= _param_hy_fdw_auxgain.get();
-
-	if (fdw_aux < _param_hy_fdw_dnthr.get()) {
-		foldwing_sp_final = -1;
-
-	} else if (fdw_aux > _param_hy_fdw_upthr.get()) {
-		foldwing_sp_final = 1;
-
-	} else {
-		foldwing_sp_final = 0;
-	}
-
-	if (foldwing_sp_final > _foldwing_sp) {
-		if (foldwing_sp_final - _foldwing_sp > foldwing_delta_a) {
-			_foldwing_sp += foldwing_delta_a;
-
-		} else {
-			_foldwing_sp = foldwing_sp_final;
-		}
-
-	} else {
-		if (_foldwing_sp - foldwing_sp_final > foldwing_delta_b) {
-			_foldwing_sp -= foldwing_delta_b;
-
-		} else {
-			_foldwing_sp = foldwing_sp_final;
-		}
-	}
-
-	_foldwing_sp = math::constrain(_foldwing_sp, -1.0f, 1.0f);
-
-	_last_run = now;
-
-
-
 
 	hydro_allocate_message_s hydro_allocate_message_msg{0};
 
@@ -361,6 +291,9 @@ void HydroAllocator::Run()
 	if (_param_hy_speed_select.get() != 0) {
 		debug_vect_s debug_vect_msg;
 
+		// Topic: debug_vect
+		// Source: selected external speed estimator/debug publisher.
+		// Use: when HY_SPEED_SELECT enables measured speed, z carries V^2 for hydrofoil force calculation.
 		if (_debug_vect_sub.update(&debug_vect_msg)) {
 			float real_v2 = debug_vect_msg.z;
 
@@ -514,8 +447,10 @@ void HydroAllocator::Run()
 	if (foil_aux > _param_hy_foil_thr.get() && (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB
 			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_ACRO
 			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL)) {
-		// GCS param HY_ALLOCATE_MODE selects actuator output strategy:
-		//   0=optimized hydrofoil angle/thruster output, 1=fixed hydrofoil angle, 2=manual mixed output.
+		// HY_ALLOCATE_MODE:
+		//   0 Normal/optimized: use the nonlinear optimizer result x[][] from Fx/Fz allocation.
+		//   1 Fixed-foil: send allocated thruster force, but hold hydrofoil servos at HY_SV_L_FM/HY_SV_R_FM.
+		//   2 Manual-mix: bypass optimizer output and mix RC throttle/pitch with yaw/roll torque commands.
 		int32_t allocate_mode = _param_hy_allocate_mode.get();
 
 		if (allocate_mode == 0) {
@@ -564,20 +499,25 @@ void HydroAllocator::Run()
 		}
 	}
 
-	// GCS param HY_FDW_IDX maps foldwing output to an actuator_servos channel; 0 disables this output.
-	int32_t fdw_idx = _param_hy_fdw_idx.get();
-
-	if (fdw_idx >= 1 && fdw_idx <= 8) {
-		hydro_servos_msg.control[fdw_idx - 1] = _foldwing_sp;
-	}
-
+	// Topic: hydro_motors
+	// Source: this allocator.
+	// Use: normalized left/right underwater thruster commands sent to the actuator output pipeline.
 	_hydro_motors_pub.publish(hydro_motors_msg);
+
+	// Topic: hydro_servos
+	// Source: this allocator.
+	// Use: normalized left/right hydrofoil servo commands sent to the actuator output pipeline.
 	_hydro_servos_pub.publish(hydro_servos_msg);
 
+	// Topic: hydro_allocate_message
+	// Source: this allocator.
+	// Use: debug/feedback message containing virtual force demand and optimized actuator state; hydro_pos_control reads it for residual/MRAC support.
 	hydro_allocate_message_msg.timestamp = hrt_absolute_time();
 	_hydro_allocate_message_pub.publish(hydro_allocate_message_msg);
 
-	// Keep the published topic set identical to the verified senior implementation.
+	// Topic: hydro_tilt_message
+	// Source: this allocator.
+	// Use: keeps the verified published topic set available for logging/downstream tools; this branch does not compute tilt control.
 	hydro_tilt_message_msg.timestamp = hrt_absolute_time();
 	_hydro_tilt_message_pub.publish(hydro_tilt_message_msg);
 
