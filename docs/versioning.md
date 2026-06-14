@@ -20,6 +20,33 @@
 - `diff`：比较两个版本哪里不一样。
 - `show`：查看某个提交或标签里面到底改了什么。
 
+## PX4 项目的标签命名规则
+
+PX4 构建脚本会检查 Git 标签格式。标签不能随便叫 `v0.1.2-hydro-allocator-mode`，否则 `make matek_h743_dummy` 会失败。
+
+本项目建议使用这种格式：
+
+```text
+v1.9.2-0.1.2
+v1.9.2-0.1.2-dev
+v1.9.2-0.1.2-alpha1
+```
+
+含义：
+
+- `v1.9.2`：PX4 基础版本号，必须保留在最前面。
+- `0.1.2`：我们自己的项目版本号。
+- `-dev`、`-alpha1`：可选，表示开发版或试验版。
+
+不要使用这种标签：
+
+```text
+v0.1.2-hydro-allocator-mode
+v0.1.0-versioning
+```
+
+这些名字虽然好懂，但 PX4 构建脚本不接受。
+
 ## 分支名字里的 `fix` 是什么
 
 `fix/hydro-allocator-mode` 里的 `fix` 只是命名习惯，表示“这个分支是用来修问题的”。它不是 Git 的特殊语法。
@@ -67,7 +94,7 @@ git switch -c fix/hydro-allocator-mode
 
 ```bash
 git switch fly
-git tag -a v0.1.4-before-hydro-rate-control -m "Before HydroRateControl changes"
+git tag -a v1.9.2-0.1.4-alpha1 -m "Before HydroRateControl changes"
 git switch -c review/hydro-rate-control
 ```
 
@@ -166,7 +193,7 @@ git diff -- src/modules/hydro_allocator/HydroAllocator.cpp
 ### 查看两个标签之间改了什么
 
 ```bash
-git diff v0.1.2-before-hydro-allocator-mode v0.1.2-hydro-allocator-mode
+git diff v1.9.2-0.1.2-alpha1 v1.9.2-0.1.2
 ```
 
 用法：比较两个标签对应的代码。
@@ -175,7 +202,7 @@ git diff v0.1.2-before-hydro-allocator-mode v0.1.2-hydro-allocator-mode
 ### 只查看两个标签之间某个文件的变化
 
 ```bash
-git diff v0.1.2-before-hydro-allocator-mode v0.1.2-hydro-allocator-mode -- src/modules/hydro_allocator/HydroAllocator.cpp
+git diff v1.9.2-0.1.2-alpha1 v1.9.2-0.1.2 -- src/modules/hydro_allocator/HydroAllocator.cpp
 ```
 
 用法：比较两个标签之间某个文件的变化。
@@ -211,7 +238,7 @@ git show 9f7d570306
 ### 查看某个标签对应的改动摘要
 
 ```bash
-git show --stat v0.1.2-hydro-allocator-mode
+git show --stat v1.9.2-0.1.2
 ```
 
 用法：把标签名换成你要查看的标签。
@@ -222,7 +249,7 @@ git show --stat v0.1.2-hydro-allocator-mode
 ### 切到某个标签查看代码
 
 ```bash
-git checkout v0.1.2-before-hydro-allocator-mode
+git checkout v1.9.2-0.1.2-alpha1
 ```
 
 用法：把工作区切到某个标签对应的代码。
@@ -232,7 +259,7 @@ git checkout v0.1.2-before-hydro-allocator-mode
 ### 从某个标签新建分支继续开发
 
 ```bash
-git switch -c restore-from-v0.1.2 v0.1.2-before-hydro-allocator-mode
+git switch -c restore-from-v0.1.2 v1.9.2-0.1.2-alpha1
 ```
 
 用法：从某个标签创建一个新分支。
@@ -241,7 +268,7 @@ git switch -c restore-from-v0.1.2 v0.1.2-before-hydro-allocator-mode
 ### 只恢复某一个文件
 
 ```bash
-git checkout v0.1.2-before-hydro-allocator-mode -- src/modules/hydro_allocator/HydroAllocator.cpp
+git checkout v1.9.2-0.1.2-alpha1 -- src/modules/hydro_allocator/HydroAllocator.cpp
 ```
 
 用法：把指定文件恢复到某个标签时的状态。
@@ -292,7 +319,7 @@ git switch -c fix/hydro-allocator-allocate-mode
 ### 第 4 步：改代码前打一个临时基线标签
 
 ```bash
-git tag -a v0.1.0-before-allocate-mode -m "Before HydroAllocator allocate mode changes"
+git tag -a v1.9.2-0.1.0-alpha1 -m "Before HydroAllocator allocate mode changes"
 ```
 
 这是为了留一个“改代码前的存档点”。
@@ -320,18 +347,18 @@ git commit -m "fix(hydro_allocator): update allocate mode outputs"
 ### 第 7 步：稳定后打正式标签
 
 ```bash
-git tag -a v0.1.1 -m "HydroAllocator allocate mode update"
+git tag -a v1.9.2-0.1.1 -m "HydroAllocator allocate mode update"
 ```
 
 这是为了标记一个你认可的版本。
-以后可以说“实机测试用的是 v0.1.1”。
+以后可以说“实机测试用的是 v1.9.2-0.1.1”。
 
 ## 怎么恢复某个文件
 
 如果只想恢复 `HydroAllocator.cpp`：
 
 ```bash
-git checkout v0.1.0-before-allocate-mode -- src/modules/hydro_allocator/HydroAllocator.cpp
+git checkout v1.9.2-0.1.0-alpha1 -- src/modules/hydro_allocator/HydroAllocator.cpp
 ```
 
 意思是：只把这个文件恢复到那个标签时的样子，不动别的文件。
