@@ -307,6 +307,7 @@ git status --short
 这是为了知道现场干不干净。
 如果已经有很多 `M` 或 `??`，说明有文件被改过，不要盲目提交。
 
+
 ### 第 3 步：开一个新分支
 
 ```bash
@@ -337,6 +338,8 @@ git diff -- src/modules/hydro_allocator/HydroAllocator.cpp
 ### 第 6 步：确认没问题再提交
 
 ```bash
+git add <你修改的文件>     # 用来把修改过的文件加入暂存区，为下一步 git commit 做准备
+git commit -m "提交说明"  # 用来提交暂存区的改动，并直接写提交说明
 git add src/modules/hydro_allocator/HydroAllocator.cpp CHANGELOG.md VERSION
 git commit -m "fix(hydro_allocator): update allocate mode outputs"
 ```
