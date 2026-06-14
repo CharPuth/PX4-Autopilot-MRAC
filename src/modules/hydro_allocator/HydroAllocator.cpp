@@ -454,13 +454,18 @@ void HydroAllocator::Run()
 
 	actuator_motors_s hydro_motors_msg{0};
 	actuator_servos_s hydro_servos_msg{0};
+	hydro_tilt_message_s hydro_tilt_message_msg{0};
 
 	hydro_motors_msg.timestamp = hrt_absolute_time();
 	hydro_motors_msg.timestamp_sample = _hydro_thrust_setpoint_msg.timestamp_sample;
 	hydro_servos_msg.timestamp = hrt_absolute_time();
 	hydro_servos_msg.timestamp_sample = _hydro_torque_setpoint_msg.timestamp_sample;
 
-	// foil enable logic remains unchanged
+	// GCS params:
+	// HY_FOIL_AUX selects which RC auxiliary channel enables hydrofoil output:
+	//   0=disabled, 1..6=aux1..aux6, 7=always -1, 8=always 1.
+	// HY_FOIL_AUXGAIN scales/reverses that enable channel.
+	// HY_FOIL_THR is the enable threshold; output is active only above this value in manual-like nav states.
 	float foil_aux;
 
 	switch (_param_hy_foil_aux.get()) {
@@ -509,18 +514,57 @@ void HydroAllocator::Run()
 	if (foil_aux > _param_hy_foil_thr.get() && (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB
 			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_ACRO
 			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL)) {
+		// GCS param HY_ALLOCATE_MODE selects actuator output strategy:
+		//   0=optimized hydrofoil angle/thruster output, 1=fixed hydrofoil angle, 2=manual mixed output.
 		int32_t allocate_mode = _param_hy_allocate_mode.get();
 
 		if (allocate_mode == 0) {
+			// GCS params HY_RT0_IDX/HY_RT1_IDX map left/right thruster outputs to actuator_motors channels.
+			// GCS params HY_SV0_IDX/HY_SV1_IDX map left/right hydrofoil servo outputs to actuator_servos channels.
 			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] = x[0][1];
 			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] = x[1][1];
 
 			hydro_servos_msg.control[_params.hy_sv_idx[0] - 1] = x[0][0];
 			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] = x[1][0];
+
+		} else if (allocate_mode == 1) {
+			// GCS param HY_RT_MAX_THRUST is the physical max thrust of one underwater thruster, used for normalization.
+			// GCS params HY_SV_L_FM/HY_SV_R_FM are fixed normalized left/right hydrofoil servo commands.
+			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] =
+				math::constrain(Fxb1 / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
+			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] =
+				math::constrain(Fxb2 / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
+
+			hydro_servos_msg.control[_params.hy_sv_idx[0] - 1] = _param_hy_sv_l_fm.get();
+			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] = _param_hy_sv_r_fm.get();
+
+		} else if (allocate_mode == 2) {
+			// GCS param HY_ALCT_MT_MAN scales manual throttle into the common thruster command.
+			// GCS param HY_ALCT_YAW_MAN scales yaw torque into differential thruster command.
+			// GCS param HY_ALCT_SV_MAN scales manual pitch into the common hydrofoil servo command.
+			// GCS param HY_ALCT_ROL_MAN scales roll torque into differential hydrofoil servo command.
+			const float man_delta_motor = _hydro_torque_setpoint_msg.xyz[2] * _param_hy_alct_yaw_man.get();
+			const float man_delta_servo = _hydro_torque_setpoint_msg.xyz[0] * _param_hy_alct_rol_man.get();
+			const float man_manual_motor = (_manual_control_setpoint.throttle + 1.f) * 0.5f * _param_hy_alct_mt_man.get();
+			const float man_manual_servo = _manual_control_setpoint.pitch * _param_hy_alct_sv_man.get();
+
+			hydro_allocate_message_msg.man_delta_motor = man_delta_motor;
+			hydro_allocate_message_msg.man_delta_servo = man_delta_servo;
+			hydro_allocate_message_msg.man_manual_motor = man_manual_motor;
+			hydro_allocate_message_msg.man_manual_servo = man_manual_servo;
+
+			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] =
+				math::constrain(man_manual_motor + man_delta_motor, 0.f, 1.f);
+			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] =
+				math::constrain(man_manual_motor - man_delta_motor, 0.f, 1.f);
+			hydro_servos_msg.control[_params.hy_sv_idx[0] - 1] =
+				math::constrain(man_manual_servo + man_delta_servo, -1.f, 1.f);
+			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] =
+				math::constrain(man_manual_servo - man_delta_servo, -1.f, 1.f);
 		}
 	}
 
-	// foldwing channel (keep)
+	// GCS param HY_FDW_IDX maps foldwing output to an actuator_servos channel; 0 disables this output.
 	int32_t fdw_idx = _param_hy_fdw_idx.get();
 
 	if (fdw_idx >= 1 && fdw_idx <= 8) {
@@ -532,6 +576,10 @@ void HydroAllocator::Run()
 
 	hydro_allocate_message_msg.timestamp = hrt_absolute_time();
 	_hydro_allocate_message_pub.publish(hydro_allocate_message_msg);
+
+	// Keep the published topic set identical to the verified senior implementation.
+	hydro_tilt_message_msg.timestamp = hrt_absolute_time();
+	_hydro_tilt_message_pub.publish(hydro_tilt_message_msg);
 
 	// backup schedule
 	ScheduleDelayed(100_ms);
