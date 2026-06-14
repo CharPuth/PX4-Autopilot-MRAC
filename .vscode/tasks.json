@@ -279,6 +279,32 @@
             "problemMatcher": []
         },
         {
+            "label": "Codex: Resume Last Chat",
+            "type": "shell",
+            "command": "script",
+            "args": [
+                "-q",
+                "-c",
+                "codex resume --last",
+                "/dev/null"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "new",
+                "showReuseMessage": false,
+                "clear": true
+            },
+            "problemMatcher": [],
+            "runOptions": {
+                "runOn": "folderOpen"
+            }
+        },
+        {
             "label": "miniterm.py",
             "type": "shell",
             "command": "miniterm.py --raw - 57600",

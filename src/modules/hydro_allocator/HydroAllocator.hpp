@@ -90,6 +90,9 @@ private:
 		float alpha0;
 		float Fx;
 		float Fz;
+		// weights for WLM solver
+		float Wx{1.0f};
+		float Wz{1.0f};
 	};
 	NfParams _nf_params;
 

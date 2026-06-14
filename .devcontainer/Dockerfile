@@ -110,7 +110,7 @@ RUN apt update; until ( \
 
 # for stlink、串口、plotjuggler
 RUN apt update; until ( \
-   apt -y install --no-install-recommends  stlink-tools putty ros-noetic-plotjuggler-ros\
+   apt -y install --no-install-recommends  stlink-tools putty \
    ); do echo "try again"; done \
    && apt autoremove -y \
    && apt clean -y \

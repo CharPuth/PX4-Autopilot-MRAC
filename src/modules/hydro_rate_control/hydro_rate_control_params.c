@@ -665,4 +665,140 @@ PARAM_DEFINE_FLOAT(HY_HSMC_IMIN, -20.0f);
 PARAM_DEFINE_FLOAT(HY_MAN_RATIO, 0.0f);
 //手动模式下纵向力的比率
 
+/**
+ * Hydro force X min
+ *
+ * Physical force limit used by hydro_rate_control for thrust pass-through.
+ *
+ * @unit N
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_FX_MIN, -50.0f);
+
+/**
+ * Hydro force X max
+ *
+ * @unit N
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_FX_MAX, 50.0f);
+
+/**
+ * Hydro force Y min
+ *
+ * @unit N
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_FY_MIN, -50.0f);
+
+/**
+ * Hydro force Y max
+ *
+ * @unit N
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_FY_MAX, 50.0f);
+
+/**
+ * Hydro force Z min
+ *
+ * @unit N
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_FZ_MIN, -50.0f);
+
+/**
+ * Hydro force Z max
+ *
+ * @unit N
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_FZ_MAX, 50.0f);
+
+/**
+ * Hydro torque X min
+ *
+ * Physical torque limit used by hydro_rate_control.
+ *
+ * @unit Nm
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_TX_MIN, -5.0f);
+
+/**
+ * Hydro torque X max
+ *
+ * @unit Nm
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_TX_MAX, 5.0f);
+
+/**
+ * Hydro torque Y min
+ *
+ * @unit Nm
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_TY_MIN, -5.0f);
+
+/**
+ * Hydro torque Y max
+ *
+ * @unit Nm
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_TY_MAX, 5.0f);
+
+/**
+ * Hydro torque Z min
+ *
+ * @unit Nm
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_TZ_MIN, -5.0f);
+
+/**
+ * Hydro torque Z max
+ *
+ * @unit Nm
+ * @min -200
+ * @max 200
+ * @decimal 3
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_RT_TZ_MAX, 5.0f);
+
 

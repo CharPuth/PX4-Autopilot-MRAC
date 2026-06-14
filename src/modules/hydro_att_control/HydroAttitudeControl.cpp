@@ -42,9 +42,8 @@ using math::radians;
 HydroAttitudeControl::HydroAttitudeControl() :
 	ModuleParams(nullptr),
 	ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::nav_and_controllers),
-	_loop_perf(perf_alloc(PC_ELAPSED, MODULE_NAME": cycle"))
+	_loop_perf(perf_alloc(PC_ELAPSED, MODULE_NAME ": cycle"))
 {
-	/* fetch initial parameter values */
 	parameters_update();
 }
 
@@ -53,8 +52,7 @@ HydroAttitudeControl::~HydroAttitudeControl()
 	perf_free(_loop_perf);
 }
 
-bool
-HydroAttitudeControl::init()
+bool HydroAttitudeControl::init()
 {
 	if (!_att_sub.registerCallback()) {
 		PX4_ERR("callback registration failed");
@@ -64,8 +62,7 @@ HydroAttitudeControl::init()
 	return true;
 }
 
-void
-HydroAttitudeControl::parameters_update()
+void HydroAttitudeControl::parameters_update()
 {
 	_roll_ctrl.set_time_constant(_param_hy_r_tc.get());
 	_roll_ctrl.set_max_rate(radians(_param_hy_r_rmax.get()));
@@ -75,53 +72,6 @@ HydroAttitudeControl::parameters_update()
 	_pitch_ctrl.set_max_rate_neg(radians(_param_hy_p_rmax_neg.get()));
 
 	_yaw_ctrl.set_max_rate(radians(_param_hy_y_rmax.get()));
-}
-
-void
-HydroAttitudeControl::vehicle_manual_poll(const float yaw_body)
-{
-	if (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB) {
-
-		// Always copy the new manual setpoint, even if it wasn't updated, to fill the actuators with valid values
-		if (_manual_control_setpoint_sub.copy(&_manual_control_setpoint)) {
-
-			_att_sp.roll_body = _manual_control_setpoint.roll * radians(_param_hy_man_r_max.get());
-
-			_att_sp.pitch_body = -_manual_control_setpoint.pitch * radians(_param_hy_man_p_max.get())
-						+ radians(_param_hy_psp_off.get());
-			_att_sp.pitch_body = constrain(_att_sp.pitch_body, -radians(_param_hy_man_p_max.get()), radians(_param_hy_man_p_max.get()));
-
-			_att_sp.yaw_body = yaw_body; // yaw is not controlled, so set setpoint to current yaw
-			_att_sp.thrust_body[0] = (_manual_control_setpoint.throttle + 1.f) * .5f;
-
-			Quatf q(Eulerf(_att_sp.roll_body, _att_sp.pitch_body, _att_sp.yaw_body));
-			q.copyTo(_att_sp.q_d);
-
-			_att_sp.reset_integral = false;
-
-			_att_sp.timestamp = hrt_absolute_time();
-
-			_attitude_sp_pub.publish(_att_sp);
-		}
-	}
-}
-
-void
-HydroAttitudeControl::vehicle_attitude_setpoint_poll()
-{
-	if (_att_sp_sub.update(&_att_sp)) {
-		_rates_sp.thrust_body[0] = _att_sp.thrust_body[0];
-		_rates_sp.thrust_body[1] = _att_sp.thrust_body[1];
-		_rates_sp.thrust_body[2] = _att_sp.thrust_body[2];
-	}
-}
-
-float HydroAttitudeControl::get_airspeed_constrained()
-{
-	// if no airspeed measurement is available out best guess is to use the trim airspeed
-	float airspeed = _param_hy_airspd_trim.get();
-
-	return math::constrain(airspeed, _param_hy_airspd_stall.get(), _param_hy_airspd_max.get());
 }
 
 void HydroAttitudeControl::Run()
@@ -137,22 +87,15 @@ void HydroAttitudeControl::Run()
 	// only run controller if attitude changed
 	if (_att_sub.updated() || (hrt_elapsed_time(&_last_run) > 20_ms)) {
 
-		// only update parameters if they changed
-		const bool params_updated = _parameter_update_sub.updated();
-
-		// check for parameter updates
-		if (params_updated) {
-			// clear update
-			parameter_update_s pupdate;
+		// params update
+		if (_parameter_update_sub.updated()) {
+			parameter_update_s pupdate{};
 			_parameter_update_sub.copy(&pupdate);
-
-			// update parameters from storage
 			updateParams();
 			parameters_update();
 		}
 
 		float dt = 0.f;
-
 		static constexpr float DT_MIN = 0.002f;
 		static constexpr float DT_MAX = 0.04f;
 
@@ -161,8 +104,6 @@ void HydroAttitudeControl::Run()
 		if (_att_sub.copy(&att)) {
 			dt = math::constrain((att.timestamp_sample - _last_run) * 1e-6f, DT_MIN, DT_MAX);
 			_last_run = att.timestamp_sample;
-
-			// get current rotation matrix and euler angles from control state quaternions
 			_R = matrix::Quatf(att.q);
 		}
 
@@ -175,52 +116,57 @@ void HydroAttitudeControl::Run()
 		const matrix::Eulerf euler_angles(_R);
 
 		_vehicle_status_sub.update(&_vehicle_status);
+		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
 
-		vehicle_manual_poll(euler_angles.psi());
+		// 订阅来自 HydroPositionControl 的 attitude setpoint（含 thrust_body，用于逐层传递期望力）
+		if (_att_sp_sub.update(&_att_sp)) {
+			// keep latest
+		}
 
-		vehicle_attitude_setpoint_poll();
+		const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
 
-		if (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB) {
+		// 仅在 STAB 下做姿态环输出 rates_sp（其它模式下由上层决定是否启用）
+		if (in_stab) {
 
-			if (_att_sp.reset_integral) {
-				_rates_sp.reset_integral = true;
-			} else {
-				_rates_sp.reset_integral = false;
-			}
+			// reset integral passthrough
+			_rates_sp.reset_integral = _att_sp.reset_integral;
 
-			/* Run attitude controllers */
-
+			// 生成 body rate setpoint
 			if (PX4_ISFINITE(_att_sp.roll_body) && PX4_ISFINITE(_att_sp.pitch_body)) {
+
 				_roll_ctrl.control_roll(_att_sp.roll_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
 							euler_angles.theta());
 				_pitch_ctrl.control_pitch(_att_sp.pitch_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
-								euler_angles.theta());
+							  euler_angles.theta());
+
+				// yaw: 如果上层不控制角度（yaw_body=NaN），则控制器内部会使用当前 yaw 等效处理
 				_yaw_ctrl.control_yaw(_att_sp.roll_body, _pitch_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
-							euler_angles.theta(), get_airspeed_constrained());
+						      euler_angles.theta(),
+						      0.f /*airspeed not used in this simplified hydro pipeline*/);
 
-				/* Update input data for rate controllers */
-				Vector3f body_rates_setpoint = Vector3f(_roll_ctrl.get_body_rate_setpoint(), _pitch_ctrl.get_body_rate_setpoint(),
-									_yaw_ctrl.get_body_rate_setpoint());
+				Vector3f body_rates_setpoint(
+					_roll_ctrl.get_body_rate_setpoint(),
+					_pitch_ctrl.get_body_rate_setpoint(),
+					_yaw_ctrl.get_body_rate_setpoint());
 
-				/* add yaw rate setpoint from sticks */
-				if (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB)
-				{
-					body_rates_setpoint(2) += math::constrain(_manual_control_setpoint.yaw * radians(_param_man_yr_max.get()),
-										  -radians(_param_hy_y_rmax.get()), radians(_param_hy_y_rmax.get()));
-				}
+				// STAB 下 yaw 轴目标角速率可由遥控器修正：叠加并限幅
+				body_rates_setpoint(2) += math::constrain(
+								  _manual_control_setpoint.yaw * radians(_param_man_yr_max.get()),
+								  -radians(_param_hy_y_rmax.get()),
+								  radians(_param_hy_y_rmax.get()));
 
-				/* Publish the rate setpoint for analysis once available */
 				_rates_sp.roll = body_rates_setpoint(0);
 				_rates_sp.pitch = body_rates_setpoint(1);
 				_rates_sp.yaw = body_rates_setpoint(2);
 
-				_rates_sp.timestamp = hrt_absolute_time();
+				// 逐层传递期望力：透传 thrust_body（由 HydroPositionControl 写入 hydro_attitude_setpoint.thrust_body）
+				_rates_sp.thrust_body[0] = _att_sp.thrust_body[0];
+				_rates_sp.thrust_body[1] = _att_sp.thrust_body[1];
+				_rates_sp.thrust_body[2] = _att_sp.thrust_body[2];
 
+				_rates_sp.timestamp = hrt_absolute_time();
 				_rate_sp_pub.publish(_rates_sp);
 			}
-
-		} else {
-
 		}
 	}
 
@@ -267,14 +213,15 @@ int HydroAttitudeControl::print_usage(const char *reason)
 	PRINT_MODULE_DESCRIPTION(
 		R"DESCR_STR(
 ### Description
-hydro_att_control is the water-air cross medium attitude controller.
+hydro_att_control converts `hydro_attitude_setpoint` and current `vehicle_attitude` into `hydro_rates_setpoint`.
 
+- STAB: attitude controllers -> body rate setpoint; yaw stick adds yaw rate.
+- thrust_body is passed through to keep the Position->Attitude->Rate pipeline.
 )DESCR_STR");
 
-	/*PRINT_MODULE_USAGE_NAME("hydro_att_control", "controller");
+	PRINT_MODULE_USAGE_NAME("hydro_att_control", "controller");
 	PRINT_MODULE_USAGE_COMMAND("start");
-	PRINT_MODULE_USAGE_ARG("vtol", "VTOL mode", true);
-	PRINT_MODULE_USAGE_DEFAULT_COMMANDS();*/
+	PRINT_MODULE_USAGE_DEFAULT_COMMANDS();
 
 	return 0;
 }
