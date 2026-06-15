@@ -68,6 +68,8 @@ void RateControl::setNegativeSaturationFlag(size_t axis, bool is_saturated)
 	}
 }
 
+
+// 角速率环控制器的核心计算函数，输入当前角速率、期望角速率、角加速度、时间步长和是否着陆状态，输出控制力矩。
 Vector3f RateControl::update(const Vector3f &rate, const Vector3f &rate_sp, const Vector3f &angular_accel,
 			     const float dt, const bool landed)
 {
