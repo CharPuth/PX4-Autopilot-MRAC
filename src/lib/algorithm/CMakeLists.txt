@@ -31,7 +31,8 @@
 #
 ############################################################################
 
-px4_add_library(algorithm first_derivative.cpp
+px4_add_library(algorithm velocityCalc.cpp
+                          Kalman.cpp
                           AllocationResidual.cpp
                           SpeedMRAC.cpp
                           DepthMRAC.cpp

@@ -36,7 +36,7 @@ v1.9.2-0.1.2-alpha1
 
 - `v1.9.2`：PX4 基础版本号，必须保留在最前面。
 - `0.1.2`：我们自己的项目版本号。
-- `-dev`、`-alpha1`：可选，表示开发版或试验版。
+- `-dev`、`-alpha1`：可选，表示开发版或试验版。不写这个了。
 
 不要使用这种标签：
 
@@ -47,26 +47,6 @@ v0.1.0-versioning
 
 这些名字虽然好懂，但 PX4 构建脚本不接受。
 
-## 分支名字里的 `fix` 是什么
-
-`fix/hydro-allocator-mode` 里的 `fix` 只是命名习惯，表示“这个分支是用来修问题的”。它不是 Git 的特殊语法。
-
-常见分支命名：
-
-- `fix/xxx`：修 bug。
-- `feat/xxx`：加新功能。
-- `review/xxx`：检查、对比、评审代码。
-- `restore/xxx`：恢复旧代码。
-- `experiment/xxx`：试验性质，不确定是否保留。
-
-例如：
-
-```bash
-git switch -c fix/hydro-allocator-mode
-```
-
-用法：新建并切换到 `fix/hydro-allocator-mode` 分支。
-用处：把这次修改单独放在一条路线里，避免直接污染原来的工作分支。
 
 ## 什么时候打标签，什么时候建分支
 
@@ -94,7 +74,7 @@ git switch -c fix/hydro-allocator-mode
 
 ```bash
 git switch fly
-git tag -a v1.9.2-0.1.4-alpha1 -m "Before HydroRateControl changes"
+git tag -a v1.9.2-0.1.3 -m "在检查和修复代码bug之前进行存档"
 git switch -c review/hydro-rate-control
 ```
 
@@ -160,6 +140,51 @@ git tag --points-at HEAD -n
 
 用法：查看当前这版代码有没有标签。
 用处：确认当前代码是不是某个正式存档点。
+
+### 删除本地标签
+
+```bash
+git tag -d v1.9.2-0.1.0-dev
+```
+
+## git switch
+
+### 切换到某个分支
+
+```bash
+git switch 分支名
+git switch fly
+```
+
+### 从当前分支创建新分支，并切换到新分支
+
+```bash
+git switch -c 新分支名
+git switch -c MRAC
+```
+
+相当于
+
+```bash
+git branch MRAC
+git switch MRAC
+```
+
+### 从指定分支创建新分支
+
+```bash
+git switch -c 新分支名 起点分支
+```
+
+### 从某个标签新建分支继续开发
+
+```bash
+git switch -c 分支名 tag名
+git switch -c fix-v0.1.2 v1.9.2-0.1.2
+```
+
+用法：从某个标签创建一个新分支。
+用处：如果你想从旧版本继续改代码，用这个方式比直接 `checkout` 标签更安全。
 
 ### 查看全部提交、分支、标签关系
 
@@ -249,21 +274,12 @@ git show --stat v1.9.2-0.1.2
 ### 切到某个标签查看代码
 
 ```bash
-git checkout v1.9.2-0.1.2-alpha1
+git checkout v1.9.2-0.1.2
 ```
 
 用法：把工作区切到某个标签对应的代码。
 用处：临时查看旧版本代码。
 注意：这会进入游离 `HEAD` 状态，适合查看，不适合长期开发。
-
-### 从某个标签新建分支继续开发
-
-```bash
-git switch -c restore-from-v0.1.2 v1.9.2-0.1.2-alpha1
-```
-
-用法：从某个标签创建一个新分支。
-用处：如果你想从旧版本继续改代码，用这个方式比直接 `checkout` 标签更安全。
 
 ### 只恢复某一个文件
 
@@ -307,8 +323,18 @@ git status --short
 这是为了知道现场干不干净。
 如果已经有很多 `M` 或 `??`，说明有文件被改过，不要盲目提交。
 
+### 第 3 步：改代码前打一个临时基线标签
 
-### 第 3 步：开一个新分支
+```bash
+git add simulation_v7.slx docs/versioning.md
+git commit -m "在检查和修复代码bug之前进行存档"
+git tag -a v1.9.2-0.1.3 -m "在检查和修复代码bug之前进行存档"
+```
+
+这是为了留一个“改代码前的存档点”。
+如果后面改坏了，可以按这个点恢复。
+
+### 第 4 步：开一个新分支
 
 ```bash
 git switch -c fix/hydro-allocator-allocate-mode
@@ -316,15 +342,6 @@ git switch -c fix/hydro-allocator-allocate-mode
 
 这是为了把一次任务单独放起来。
 以后出问题，就知道是哪一个分支引入的。
-
-### 第 4 步：改代码前打一个临时基线标签
-
-```bash
-git tag -a v1.9.2-0.1.0-alpha1 -m "Before HydroAllocator allocate mode changes"
-```
-
-这是为了留一个“改代码前的存档点”。
-如果后面改坏了，可以按这个点恢复。
 
 ### 第 5 步：改完后只看这次改了什么
 
@@ -339,7 +356,7 @@ git diff -- src/modules/hydro_allocator/HydroAllocator.cpp
 
 ```bash
 git add <你修改的文件>     # 用来把修改过的文件加入暂存区，为下一步 git commit 做准备
-git commit -m "提交说明"  # 用来提交暂存区的改动，并直接写提交说明
+git commit -m "提交说明"  # 用来提交暂存区的改动，并直接写提交说明，提交说明支持中文
 git add src/modules/hydro_allocator/HydroAllocator.cpp CHANGELOG.md VERSION
 git commit -m "fix(hydro_allocator): update allocate mode outputs"
 ```

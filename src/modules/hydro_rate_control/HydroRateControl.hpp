@@ -46,6 +46,7 @@
 #include <uORB/Subscription.hpp>
 #include <uORB/SubscriptionCallback.hpp>
 #include <uORB/topics/battery_status.h>
+#include <uORB/topics/manual_control_setpoint.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/vehicle_angular_velocity.h>
 #include <uORB/topics/vehicle_rates_setpoint.h>
@@ -74,6 +75,7 @@ private:
 	uORB::SubscriptionInterval _parameter_update_sub{ORB_ID(parameter_update), 1_s};
 
 	uORB::Subscription _battery_status_sub{ORB_ID(battery_status)};
+	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
 	uORB::Subscription _rates_sp_sub{ORB_ID(hydro_rates_setpoint)};
 	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)};
 
@@ -81,6 +83,7 @@ private:
 	uORB::Publication<vehicle_thrust_setpoint_s> _hydro_thrust_setpoint_pub{ORB_ID(hydro_thrust_setpoint)};
 
 	vehicle_rates_setpoint_s _rates_sp{};
+	manual_control_setpoint_s _manual_control_setpoint{};
 	vehicle_status_s _vehicle_status{};
 
 	vehicle_thrust_setpoint_s _hydro_thrust_setpoint{};

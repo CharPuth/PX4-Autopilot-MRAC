@@ -37,6 +37,18 @@
 
 using matrix::Vector3f;
 
+static float map_manual_stick_to_output(float stick, float min_v, float max_v)
+{
+	if (!PX4_ISFINITE(stick)) {
+		return 0.f;
+	}
+
+	const float limited_stick = math::constrain(stick, -1.f, 1.f);
+	const float scale = (limited_stick >= 0.f) ? max_v : -min_v;
+
+	return math::constrain(limited_stick * scale, min_v, max_v);
+}
+
 HydroRateControl::HydroRateControl() : ModuleParams(nullptr), ScheduledWorkItem(MODULE_NAME,
 			px4::wq_configurations::rate_ctrl)
 {
@@ -101,7 +113,7 @@ void HydroRateControl::Run()
 
 	// 话题：vehicle_status
 	// 来源：commander。
-	// 用途：读取当前导航状态；当前版本只在STAB模式运行角速度闭环，其它模式发布零输出防止旧指令残留。
+	// 用途：读取当前导航状态；MANUAL用于力/力矩手动直通，ACRO/STAB用于角速度闭环。
 	_vehicle_status_sub.update(&_vehicle_status);
 
 	vehicle_angular_velocity_s ang_vel{};
@@ -134,28 +146,61 @@ void HydroRateControl::Run()
 		}
 	}
 
-	// only run in STAB (manual handled by hydro_pos_control)
-	if (_vehicle_status.nav_state != vehicle_status_s::NAVIGATION_STATE_STAB) {
-		// 话题：hydro_thrust_setpoint / hydro_torque_setpoint
-		// 来源：本模块发布。
-		// 用途：非STAB模式下主动发布零力/零力矩，避免HydroAllocator继续使用旧的角速度闭环输出。
+	const bool torque_manual_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_RTL);
+	const bool rate_manual_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);
+	const bool stabilized_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
+
+	if (torque_manual_mode) {
+		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
+
 		_hydro_thrust_setpoint = {};
 		_hydro_torque_setpoint = {};
-		_hydro_thrust_setpoint.timestamp = hrt_absolute_time();
-		_hydro_torque_setpoint.timestamp = _hydro_thrust_setpoint.timestamp;
+
+		const hrt_abstime now = hrt_absolute_time();
+		_hydro_thrust_setpoint.timestamp = now;
+		_hydro_thrust_setpoint.timestamp_sample = ang_vel.timestamp_sample;
+		_hydro_thrust_setpoint.xyz[0] = map_manual_stick_to_output(_manual_control_setpoint.throttle,
+						_param_hy_fx_min.get(), _param_hy_fx_max.get());
+		_hydro_thrust_setpoint.xyz[1] = 0.f;
+		_hydro_thrust_setpoint.xyz[2] = map_manual_stick_to_output(_manual_control_setpoint.pitch,
+						_param_hy_fz_min.get(), _param_hy_fz_max.get());
+
+		Vector3f thrust_sp(_hydro_thrust_setpoint.xyz);
+		thrust_sp *= _battery_scale;
+		_hydro_thrust_setpoint.xyz[0] = thrust_sp(0);
+		_hydro_thrust_setpoint.xyz[1] = thrust_sp(1);
+		_hydro_thrust_setpoint.xyz[2] = thrust_sp(2);
+
+		_hydro_torque_setpoint.timestamp = now;
+		_hydro_torque_setpoint.timestamp_sample = ang_vel.timestamp_sample;
+		_hydro_torque_setpoint.xyz[0] = map_manual_stick_to_output(_manual_control_setpoint.roll,
+						_param_hy_tx_min.get(), _param_hy_tx_max.get());
+		_hydro_torque_setpoint.xyz[1] = 0.f;
+		_hydro_torque_setpoint.xyz[2] = map_manual_stick_to_output(_manual_control_setpoint.yaw,
+						_param_hy_tz_min.get(), _param_hy_tz_max.get());
+
 		_hydro_thrust_setpoint_pub.publish(_hydro_thrust_setpoint);
 		_hydro_torque_setpoint_pub.publish(_hydro_torque_setpoint);
 		perf_end(_loop_perf);
 		return;
 	}
 
+	if (!rate_manual_mode && !stabilized_mode) {
+		perf_end(_loop_perf);
+		return;
+	}
+
 	// 话题：hydro_rates_setpoint
 	// 来源：hydro_att_control发布的机体系目标角速度和推力前馈。
-	// 用途：roll/pitch/yaw作为角速度闭环目标，thrust_body作为物理推力前馈传递给HydroAllocator。
+	// 用途：ACRO/STAB下roll/pitch/yaw作为角速度闭环目标；STAB下thrust_body作为物理推力前馈传递给HydroAllocator。
 	if (!_rates_sp_sub.update(&_rates_sp)) {
 		// no new setpoint
 		perf_end(_loop_perf);
 		return;
+	}
+
+	if (_rates_sp.reset_integral) {
+		_rate_control.resetIntegral();
 	}
 
 	const Vector3f rates(ang_vel.xyz);
@@ -182,6 +227,11 @@ void HydroRateControl::Run()
 	// 来源：PX4参数系统。
 	// 用途：限制hydro_rates_setpoint.thrust_body透传出来的物理推力范围，单位N。
 	Vector3f thrust_sp(_rates_sp.thrust_body);
+
+	if (rate_manual_mode) {
+		thrust_sp.zero();
+	}
+
 	thrust_sp(0) = math::constrain(thrust_sp(0), _param_hy_fx_min.get(), _param_hy_fx_max.get());
 	thrust_sp(1) = math::constrain(thrust_sp(1), _param_hy_fy_min.get(), _param_hy_fy_max.get());
 	thrust_sp(2) = math::constrain(thrust_sp(2), _param_hy_fz_min.get(), _param_hy_fz_max.get());
@@ -238,7 +288,7 @@ int HydroRateControl::print_usage(const char *reason)
 
 	PRINT_MODULE_DESCRIPTION(
 		R"DESCR_STR(
-MRES Hydro rate controller (STAB-only): consumes hydro_rates_setpoint and outputs hydro_torque_setpoint (Nm) + hydro_thrust_setpoint (N).
+MRES Hydro rate controller: MANUAL maps sticks directly to force/torque setpoints; ACRO/STAB consumes hydro_rates_setpoint and outputs torque setpoints.
 )DESCR_STR");
 
 	PRINT_MODULE_USAGE_NAME("hydro_rate_control", "controller");

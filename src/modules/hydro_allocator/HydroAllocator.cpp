@@ -38,6 +38,85 @@
 using namespace time_literals;
 using namespace matrix;
 
+/**
+ * @brief 将 PX4 手动油门杆量映射到归一化推进器基础输出。
+ *
+ * @usage 手动直通和角速度手动模式中使用；输入范围通常为 [-1, 1]，输出为 [0, 1]。
+ * @param throttle 遥控器油门杆量。
+ * @return 归一化基础油门。
+ */
+static float manual_throttle_to_norm(float throttle)
+{
+	if (!PX4_ISFINITE(throttle)) {
+		return 0.f;
+	}
+
+	return math::constrain((throttle + 1.f) * 0.5f, 0.f, 1.f);
+}
+
+/**
+ * @brief 按参数配置的 1-based 通道号安全写入 actuator_motors。
+ *
+ * @usage 所有左右推进器输出写入前调用，避免 HY_RT*_IDX 配置错误造成数组越界。
+ * @param msg actuator_motors 输出消息。
+ * @param one_based_index QGC 参数中的 1-based 输出通道号。
+ * @param value 要写入的归一化推进器输出。
+ */
+static void set_motor_output(actuator_motors_s &msg, int32_t one_based_index, float value)
+{
+	if ((one_based_index >= 1) && (one_based_index <= actuator_motors_s::NUM_CONTROLS)) {
+		msg.control[one_based_index - 1] = math::constrain(value, 0.f, 1.f);
+	}
+}
+
+/**
+ * @brief 按参数配置的 1-based 通道号安全写入 actuator_servos。
+ *
+ * @usage 所有左右水翼舵机输出写入前调用，避免 HY_SV*_IDX 配置错误造成数组越界。
+ * @param msg actuator_servos 输出消息。
+ * @param one_based_index QGC 参数中的 1-based 输出通道号。
+ * @param value 要写入的归一化舵机输出。
+ */
+static void set_servo_output(actuator_servos_s &msg, int32_t one_based_index, float value)
+{
+	if ((one_based_index >= 1) && (one_based_index <= actuator_servos_s::NUM_CONTROLS)) {
+		msg.control[one_based_index - 1] = math::constrain(value, -1.f, 1.f);
+	}
+}
+
+/**
+ * @brief 将所有 hydro 执行器输出显式清零。
+ *
+ * @usage 导航状态不在允许的水下控制模式集合内时调用，作为保护输出；清零全部 actuator_motors
+ *        和 actuator_servos 控制通道，而不只清零参数映射到的两个通道。
+ * @param motors_msg 待清零的推进器输出消息。
+ * @param servos_msg 待清零的舵机输出消息。
+ * @param timestamp 当前发布时间戳，单位 us。
+ * @return 无。
+ */
+static void zero_all_outputs(actuator_motors_s &motors_msg, actuator_servos_s &servos_msg, hrt_abstime timestamp)
+{
+	motors_msg.timestamp = timestamp;
+	motors_msg.timestamp_sample = timestamp;
+	servos_msg.timestamp = timestamp;
+	servos_msg.timestamp_sample = timestamp;
+
+	for (uint8_t i = 0; i < actuator_motors_s::NUM_CONTROLS; i++) {
+		motors_msg.control[i] = 0.f;
+	}
+
+	for (uint8_t i = 0; i < actuator_servos_s::NUM_CONTROLS; i++) {
+		servos_msg.control[i] = 0.f;
+	}
+}
+
+/**
+ * @brief 构造 HydroAllocator 模块对象。
+ *
+ * @usage 由 task_spawn() 调用；初始化模块基类、调度队列、性能计数器，并查找 HY_* 多实例参数句柄。
+ * @param 无。
+ * @return 无。
+ */
 HydroAllocator::HydroAllocator() :
 	ModuleParams(nullptr),
 	ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::rate_ctrl),
@@ -92,11 +171,25 @@ HydroAllocator::HydroAllocator() :
 	}
 }
 
+/**
+ * @brief 析构 HydroAllocator 模块对象。
+ *
+ * @usage 模块退出或启动失败释放对象时调用；释放 perf 计数器。
+ * @param 无。
+ * @return 无。
+ */
 HydroAllocator::~HydroAllocator()
 {
 	perf_free(_loop_perf);
 }
 
+/**
+ * @brief 初始化模块订阅回调。
+ *
+ * @usage task_spawn() 成功创建对象后调用；注册力矩和推力设定话题回调，让模块在新设定到来时被调度。
+ * @param 无。
+ * @return true 表示初始化成功，false 表示回调注册失败。
+ */
 bool
 HydroAllocator::init()
 {
@@ -108,6 +201,13 @@ HydroAllocator::init()
 	return true;
 }
 
+/**
+ * @brief 更新模块参数缓存。
+ *
+ * @usage Run() 每轮调用；当 parameter_update 更新或 force=true 时刷新 DEFINE_PARAMETERS，并读取多实例 HY_* 参数。
+ * @param force 是否强制刷新 DEFINE_PARAMETERS。
+ * @return 无。
+ */
 void
 HydroAllocator::parameters_update(bool force)
 {
@@ -136,6 +236,14 @@ HydroAllocator::parameters_update(bool force)
 	}
 }
 
+/**
+ * @brief 计算单侧执行器的 Fx/Fz 残差。
+ *
+ * @usage optim() 中每次 LM 迭代调用；用于衡量当前 gamma/T 产生的模型力与目标力之间的差。
+ * @param x 单侧执行器变量，x(0) 为水翼角 gamma(rad)，x(1) 为推进器推力 T(N)。
+ * @param p 单侧优化参数，包含目标 Fx/Fz、速度平方、基准角和权重。
+ * @return 二维残差向量，f_out(0) 为 Fx 残差，f_out(1) 为 Fz 残差，单位 N。
+ */
 // 使用加权 Levenberg-Marquardt 最优化求解器 (支持通道优先级)
 Vector2f HydroAllocator::func(Vector2f x, NfParams p)
 {
@@ -161,6 +269,14 @@ Vector2f HydroAllocator::func(Vector2f x, NfParams p)
 	return f_out;
 }
 
+/**
+ * @brief 计算单侧残差函数的雅可比矩阵。
+ *
+ * @usage optim() 中每次 LM 迭代调用；用于构造加权海森矩阵和梯度。
+ * @param x 单侧执行器变量，x(0) 为水翼角 gamma(rad)，x(1) 为推进器推力 T(N)。
+ * @param p 单侧优化参数；其中 alpha0 和 v2 必须与 func() 使用的模型一致。
+ * @return 2x2 雅可比矩阵，行对应 Fx/Fz 残差，列对应 gamma/T。
+ */
 SquareMatrix<float, 2> HydroAllocator::J_func(Vector2f x, NfParams p)
 {
 	float gamma = x(0);
@@ -169,18 +285,56 @@ SquareMatrix<float, 2> HydroAllocator::J_func(Vector2f x, NfParams p)
 	SquareMatrix<float, 2> J;
 
 	float qbar = 0.5f * p.v2;
+	const float alpha = p.alpha0;
+	const float alpha_eff = alpha + gamma;
+	const float KL = _param_hy_wing_kl.get();
+	const float KD = _param_hy_rt_max_thrust.get();
+	const float dL_dgamma = qbar * KL * KL;
+	const float dD_dgamma = 2.0f * qbar * KD * alpha_eff;
 
-	// 近似雅可比（匹配 matlab 模版）
-	J(0, 0) = -qbar * _param_hy_wing_kl.get() * sinf(p.alpha0) + 2.0f * qbar * _param_hy_wing_kl.get() *
-		  (p.alpha0 + gamma) * cosf(p.alpha0) + T * sinf(gamma);
+	// 残差模型的雅可比，必须和 func() 中的升阻力模型保持一致。
+	J(0, 0) = T * sinf(gamma) - dL_dgamma * sinf(alpha) + dD_dgamma * cosf(alpha);
 	J(0, 1) = -cosf(gamma);
-	J(1, 0) = qbar * _param_hy_wing_kl.get() * cosf(p.alpha0) + 2.0f * qbar * _param_hy_wing_kl.get() *
-		  (p.alpha0 + gamma) * sinf(p.alpha0) + T * cosf(gamma);
+	J(1, 0) = T * cosf(gamma) + dL_dgamma * cosf(alpha) + dD_dgamma * sinf(alpha);
 	J(1, 1) = sinf(gamma);
 
 	return J;
 }
 
+/**
+ * @brief 由 gamma/T 反算单侧实际模型力。
+ *
+ * @usage Run() 在左右两侧 optim() 后调用；用于发布限幅后真实可实现力 thrust_xz_limited。
+ * @param gamma 水翼角，单位 rad。
+ * @param T 推进器推力，单位 N。
+ * @param alpha0 当前俯仰角/基准入流角，单位 rad。
+ * @param v2 来流速度平方 V^2。
+ * @param Fx 输出纵向力，单位 N。
+ * @param Fz 输出垂向力，单位 N。
+ * @return 无。
+ */
+void HydroAllocator::calc_side_force(float gamma, float T, float alpha0, float v2, float &Fx, float &Fz)
+{
+	const float qbar = 0.5f * v2;
+	const float alpha_eff = alpha0 + gamma;
+	const float KL = _param_hy_wing_kl.get();
+	const float KD = _param_hy_rt_max_thrust.get();
+
+	const float f_Li = qbar * KL * KL * alpha_eff;
+	const float f_Di = qbar * KD * (_param_hy_th_max_gain.get() + alpha_eff * alpha_eff);
+
+	Fx = T * cosf(gamma) + f_Li * sinf(alpha0) - f_Di * cosf(alpha0);
+	Fz = -T * sinf(gamma) - f_Li * cosf(alpha0) - f_Di * sinf(alpha0);
+}
+
+/**
+ * @brief 用加权 LM 优化单侧水翼角和推进器推力。
+ *
+ * @usage Run() 对左、右两侧分别调用；输入初值通常为 0，函数内部迭代并原地写回解。
+ * @param x_array 输入/输出数组，x_array[0] 为 gamma(rad)，x_array[1] 为 T(N)。
+ * @param p 单侧优化参数，包含目标力、速度平方、基准角和残差权重。
+ * @return 无。
+ */
 void HydroAllocator::optim(float x_array[2], NfParams p)
 {
 	Vector2f x(x_array);
@@ -210,7 +364,11 @@ void HydroAllocator::optim(float x_array[2], NfParams p)
 
 		// 求解 delta_x = -H \ g
 		SquareMatrix<float, 2> H_inv;
-		inv(H, H_inv);
+
+		if (!inv(H, H_inv)) {
+			break;
+		}
+
 		Vector2f delta_x = - H_inv * g;
 
 		if (delta_x.norm_squared() < 1e-12f) {
@@ -219,11 +377,10 @@ void HydroAllocator::optim(float x_array[2], NfParams p)
 
 		Vector2f x_new = x + delta_x;
 
-		// 物理限幅：保留原有限幅逻辑，使用模块参数
-		x_new(0) = math::constrain(x_new(0), - _param_hy_wing_max_a.get() * (float)M_PI / 180.0f,
-					   _param_hy_wing_max_a.get() * (float)M_PI / 180.0f);
-		float x1_max = math::constrain(_param_hy_th_max_gain.get() * (_manual_control_setpoint.throttle + 1.0f) * 0.5f,
-					       0.0f, 1.0f) * _param_hy_rt_max_thrust.get();
+		// 物理限幅：HY_WING_MAX_A 的参数单位为 rad，推进器限幅使用物理最大推力。
+		const float wing_max_rad = _param_hy_wing_max_a.get();
+		x_new(0) = math::constrain(x_new(0), -wing_max_rad, wing_max_rad);
+		const float x1_max = _param_hy_rt_max_thrust.get();
 		x_new(1) = math::constrain(x_new(1), 0.0f, x1_max);
 
 		x = x_new;
@@ -232,6 +389,13 @@ void HydroAllocator::optim(float x_array[2], NfParams p)
 	x.copyTo(x_array);
 }
 
+/**
+ * @brief 控制分配主循环。
+ *
+ * @usage 由 uORB 回调或 ScheduleDelayed() 触发；读取设定和状态，完成虚拟力分配、单侧非线性优化和执行器输出发布。
+ * @param 无。
+ * @return 无。
+ */
 void HydroAllocator::Run()
 {
 	if (should_exit()) {
@@ -261,13 +425,37 @@ void HydroAllocator::Run()
 
 	// 话题：manual_control_setpoint
 	// 来源：遥控器 / QGroundControl手动输入。
-	// 作用：throttle/pitch用于分配模式2；aux通道用于控制水翼输出是否启用。
+	// 作用：throttle/pitch用于手动直通、ACRO油门和STAB油门上限；aux通道用于控制水翼输出是否启用。
 	_manual_control_setpoint_sub.copy(&_manual_control_setpoint);
 
 	// 话题：vehicle_status
 	// 来源：commander。
-	// 作用：只在STAB/ACRO/MANUAL状态启用水翼输出，避免其它导航状态下继续使用旧输出。
+	// 作用：AUTO_MISSION触发手动直通；STAB触发闭环分配。其它模式立即清零所有执行器作为保护。
 	_vehicle_status_sub.update(&_vehicle_status);
+
+	hydro_allocate_message_s hydro_allocate_message_msg{0};
+	// manual_mode按需求使用AUTO_MISSION触发；该模式完全绕过控制分配，遥控器直接变为执行器输出。
+	const bool manual_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_MISSION);
+	// stabilized_mode对应自稳模式；控制分配正常工作，但油门杆限制推进器最大输出。
+	const bool stabilized_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
+	const bool actuator_output_allowed = manual_mode || stabilized_mode; // 允许产生非零执行器输出的导航状态集合
+
+	if (!actuator_output_allowed) {
+		actuator_motors_s hydro_motors_msg{0};
+		actuator_servos_s hydro_servos_msg{0};
+		const hrt_abstime now = hrt_absolute_time();
+		zero_all_outputs(hydro_motors_msg, hydro_servos_msg, now);
+
+		_hydro_motors_pub.publish(hydro_motors_msg);
+		_hydro_servos_pub.publish(hydro_servos_msg);
+
+		hydro_allocate_message_msg.timestamp = now;
+		_hydro_allocate_message_pub.publish(hydro_allocate_message_msg);
+
+		ScheduleDelayed(100_ms);
+		perf_end(_loop_perf);
+		return;
+	}
 
 	// 话题：vehicle_attitude
 	// 来源：估计器姿态输出。
@@ -276,7 +464,49 @@ void HydroAllocator::Run()
 	Eulerf euler_angles(Quatf(_vehicle_attitude.q));
 	const float theta = euler_angles.theta();
 
-	hydro_allocate_message_s hydro_allocate_message_msg{0};
+	if (manual_mode) {
+		actuator_motors_s hydro_motors_msg{0};
+		actuator_servos_s hydro_servos_msg{0};
+
+		const hrt_abstime now = hrt_absolute_time();
+		// yaw杆产生左右推进器差动：左电机=基础油门+yaw差动，右电机=基础油门-yaw差动。
+		const float man_delta_motor = math::constrain(_manual_control_setpoint.yaw, -1.f, 1.f) *
+					      _param_hy_alct_yaw_man.get();
+		// roll杆产生左右舵机差动：左舵机=基础舵面+roll差动，右舵机=基础舵面-roll差动。
+		const float man_delta_servo = math::constrain(_manual_control_setpoint.roll, -1.f, 1.f) *
+					      _param_hy_alct_rol_man.get();
+		// 油门杆产生左右推进器共同基础油门。
+		const float man_manual_motor = manual_throttle_to_norm(_manual_control_setpoint.throttle) *
+					       _param_hy_alct_mt_man.get();
+		// pitch杆产生左右舵机共同基础舵面。
+		const float man_manual_servo = math::constrain(_manual_control_setpoint.pitch, -1.f, 1.f) *
+					       _param_hy_alct_sv_man.get();
+
+		hydro_allocate_message_msg.man_delta_motor = man_delta_motor;
+		hydro_allocate_message_msg.man_delta_servo = man_delta_servo;
+		hydro_allocate_message_msg.man_manual_motor = man_manual_motor;
+		hydro_allocate_message_msg.man_manual_servo = man_manual_servo;
+
+		hydro_motors_msg.timestamp = now;
+		hydro_motors_msg.timestamp_sample = _manual_control_setpoint.timestamp;
+		set_motor_output(hydro_motors_msg, _params.hy_rt_idx[0], man_manual_motor + man_delta_motor);
+		set_motor_output(hydro_motors_msg, _params.hy_rt_idx[1], man_manual_motor - man_delta_motor);
+
+		hydro_servos_msg.timestamp = now;
+		hydro_servos_msg.timestamp_sample = _manual_control_setpoint.timestamp;
+		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[0], man_manual_servo + man_delta_servo);
+		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[1], man_manual_servo - man_delta_servo);
+
+		_hydro_motors_pub.publish(hydro_motors_msg);
+		_hydro_servos_pub.publish(hydro_servos_msg);
+
+		hydro_allocate_message_msg.timestamp = now;
+		_hydro_allocate_message_pub.publish(hydro_allocate_message_msg);
+
+		ScheduleDelayed(100_ms);
+		perf_end(_loop_perf);
+		return;
+	}
 
 	// ---------------- MATLAB分配逻辑移植 ----------------
 	// 这里假设hydro_thrust_setpoint / hydro_torque_setpoint已经是物理量，单位分别为N和N*m。
@@ -308,17 +538,11 @@ void HydroAllocator::Run()
 	const float V = sqrtf(v2);
 	(void)V;
 
-	// B矩阵所需参数，来自当前机体的水下执行器力臂参数。
-	const float y1 =  _params.hy_vxrt_yaw_r[0];
-	const float y2 =  _params.hy_vxrt_yaw_r[1];
-
-	// 构造水下执行器专用B矩阵和tau_cmd；pitch力矩保留给固定翼尾舵控制。
-	SquareMatrix<float, 4> B;
-	B.setZero();
-	B(0, 0) = 1.f; B(0, 1) = 1.f;
-	B(1, 2) = 1.f; B(1, 3) = 1.f;
-	B(2, 2) = y1;  B(2, 3) = y2;
-	B(3, 0) = -y1; B(3, 1) = -y2;
+	// 分配矩阵所需参数，来自当前机体的水下执行器力臂参数。
+	const float yx1 = _params.hy_vxrt_yaw_r[0];
+	const float yx2 = _params.hy_vxrt_yaw_r[1];
+	const float yz1 = _params.hy_vzrt_rol_r[0];
+	const float yz2 = _params.hy_vzrt_rol_r[1];
 
 	Vector<float, 4> tau_cmd;
 	tau_cmd(0) = Fx_cmd * cosf(theta) - Fz_cmd * sinf(theta);
@@ -326,15 +550,31 @@ void HydroAllocator::Run()
 	tau_cmd(2) = L_cmd;
 	tau_cmd(3) = N_cmd;
 
-	// 求解 u_m = B \ tau_cmd。
-	SquareMatrix<float, 4> B_inv;
-	inv(B, B_inv);
-	Vector<float, 4> u_m = B_inv * tau_cmd;
+	const float X_cmd = tau_cmd(0);
+	const float Z_cmd = tau_cmd(1);
+	const float L_cmd_alloc = tau_cmd(2);
+	const float N_cmd_alloc = tau_cmd(3);
 
-	const float Fxb1 = u_m(0);
-	const float Fxb2 = u_m(1);
-	const float Fzb1 = u_m(2);
-	const float Fzb2 = u_m(3);
+	float Fxb1 = 0.f;
+	float Fxb2 = 0.f;
+	float Fzb1 = 0.f;
+	float Fzb2 = 0.f;
+
+	const float den_x = yx1 - yx2;
+	const float den_z = yz1 - yz2;
+
+	if (fabsf(den_x) < 1e-4f || fabsf(den_z) < 1e-4f) {
+		if (_last_allocation_warn == 0 || hrt_elapsed_time(&_last_allocation_warn) > 1_s) {
+			PX4_WARN("hydro allocation singular arms: den_x=%.4f den_z=%.4f", (double)den_x, (double)den_z);
+			_last_allocation_warn = hrt_absolute_time();
+		}
+
+	} else {
+		Fxb1 = -(N_cmd_alloc + yx2 * X_cmd) / den_x;
+		Fxb2 = (N_cmd_alloc + yx1 * X_cmd) / den_x;
+		Fzb1 = (L_cmd_alloc - yz2 * Z_cmd) / den_z;
+		Fzb2 = (yz1 * Z_cmd - L_cmd_alloc) / den_z;
+	}
 
 	// 使用加权LM求解左右水翼的攻角和推力。
 	_nf_params.alpha0 = theta;
@@ -364,29 +604,38 @@ void HydroAllocator::Run()
 	_nf_params.Fz = Fzb2;
 	optim(x[1], _nf_params);
 
+	float Fx1_limited = 0.f;
+	float Fz1_limited = 0.f;
+	float Fx2_limited = 0.f;
+	float Fz2_limited = 0.f;
+	calc_side_force(x[0][0], x[0][1], theta, v2, Fx1_limited, Fz1_limited);
+	calc_side_force(x[1][0], x[1][1], theta, v2, Fx2_limited, Fz2_limited);
+
 	// 填充调试/反馈消息。
 	hydro_allocate_message_msg.thrust_xz_control[0] = Fxb1;
 	hydro_allocate_message_msg.thrust_xz_control[1] = Fzb1;
 	hydro_allocate_message_msg.thrust_xz_control[2] = Fxb2;
 	hydro_allocate_message_msg.thrust_xz_control[3] = Fzb2;
-	hydro_allocate_message_msg.thrust_xz_limited[0] = Fxb1;
-	hydro_allocate_message_msg.thrust_xz_limited[1] = Fzb1;
-	hydro_allocate_message_msg.thrust_xz_limited[2] = Fxb2;
-	hydro_allocate_message_msg.thrust_xz_limited[3] = Fzb2;
+	hydro_allocate_message_msg.thrust_xz_limited[0] = Fx1_limited;
+	hydro_allocate_message_msg.thrust_xz_limited[1] = Fz1_limited;
+	hydro_allocate_message_msg.thrust_xz_limited[2] = Fx2_limited;
+	hydro_allocate_message_msg.thrust_xz_limited[3] = Fz2_limited;
 	hydro_allocate_message_msg.actuator_optimed[0] = x[0][0];
 	hydro_allocate_message_msg.actuator_optimed[1] = x[1][0];
 	hydro_allocate_message_msg.actuator_optimed[2] = x[0][1];
 	hydro_allocate_message_msg.actuator_optimed[3] = x[1][1];
 
 	// ---------------- 执行器输出：归一化并限幅 ----------------
-	x[0][0] = math::constrain(x[0][0] / _param_hy_wing_max_a.get(), -1.f, 1.f);
-	x[1][0] = math::constrain(x[1][0] / _param_hy_wing_max_a.get(), -1.f, 1.f);
-	x[0][1] = math::constrain(x[0][1] / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
-	x[1][1] = math::constrain(x[1][1] / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
+	const float wing_max_rad = _param_hy_wing_max_a.get();
+	x[0][0] = (wing_max_rad > 1e-6f) ? math::constrain(x[0][0] / wing_max_rad, -1.f, 1.f) : 0.f;
+	x[1][0] = (wing_max_rad > 1e-6f) ? math::constrain(x[1][0] / wing_max_rad, -1.f, 1.f) : 0.f;
+
+	const float rt_max_thrust = _param_hy_rt_max_thrust.get();
+	x[0][1] = (rt_max_thrust > 1e-6f) ? math::constrain(x[0][1] / rt_max_thrust, 0.f, 1.f) : 0.f;
+	x[1][1] = (rt_max_thrust > 1e-6f) ? math::constrain(x[1][1] / rt_max_thrust, 0.f, 1.f) : 0.f;
 
 	actuator_motors_s hydro_motors_msg{0};
 	actuator_servos_s hydro_servos_msg{0};
-	hydro_tilt_message_s hydro_tilt_message_msg{0};
 
 	hydro_motors_msg.timestamp = hrt_absolute_time();
 	hydro_motors_msg.timestamp_sample = _hydro_thrust_setpoint_msg.timestamp_sample;
@@ -443,59 +692,24 @@ void HydroAllocator::Run()
 
 	foil_aux *= _param_hy_foil_auxgain.get();
 
-	if (foil_aux > _param_hy_foil_thr.get() && (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB
-			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_ACRO
-			|| _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL)) {
-		// HY_ALLOCATE_MODE：
-		//   0 正常/优化模式：使用Fx/Fz分配后由非线性优化器得到的x[][]。
-		//   1 固定水翼模式：推进器仍按分配力输出，水翼舵面固定为HY_SV_L_FM/HY_SV_R_FM。
-		//   2 手动混控模式：绕过优化器输出，用遥控throttle/pitch叠加yaw/roll力矩指令。
-		int32_t allocate_mode = _param_hy_allocate_mode.get();
+	if (foil_aux > _param_hy_foil_thr.get()) {
 
-		if (allocate_mode == 0) {
-			// 地面站参数HY_RT0_IDX/HY_RT1_IDX将左右推进器输出映射到actuator_motors通道。
-			// 地面站参数HY_SV0_IDX/HY_SV1_IDX将左右水翼舵机输出映射到actuator_servos通道。
-			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] = x[0][1];
-			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] = x[1][1];
+		// 非手动直通/非角速度手动模式：控制分配结果直接映射到左右推进器和左右水翼。
+		float left_motor = x[0][1];
+		float right_motor = x[1][1];
 
-			hydro_servos_msg.control[_params.hy_sv_idx[0] - 1] = x[0][0];
-			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] = x[1][0];
-
-		} else if (allocate_mode == 1) {
-			// 地面站参数HY_RT_MAX_THRUST表示单个水下推进器最大物理推力，用于输出归一化。
-			// 地面站参数HY_SV_L_FM/HY_SV_R_FM表示左右水翼舵机固定归一化指令。
-			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] =
-				math::constrain(Fxb1 / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
-			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] =
-				math::constrain(Fxb2 / _param_hy_rt_max_thrust.get(), 0.f, 1.f);
-
-			hydro_servos_msg.control[_params.hy_sv_idx[0] - 1] = _param_hy_sv_l_fm.get();
-			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] = _param_hy_sv_r_fm.get();
-
-		} else if (allocate_mode == 2) {
-			// 地面站参数HY_ALCT_MT_MAN将手动油门缩放为推进器共同指令。
-			// 地面站参数HY_ALCT_YAW_MAN将yaw力矩缩放为推进器差动指令。
-			// 地面站参数HY_ALCT_SV_MAN将手动pitch缩放为水翼舵机共同指令。
-			// 地面站参数HY_ALCT_ROL_MAN将roll力矩缩放为水翼舵机差动指令。
-			const float man_delta_motor = _hydro_torque_setpoint_msg.xyz[2] * _param_hy_alct_yaw_man.get();
-			const float man_delta_servo = _hydro_torque_setpoint_msg.xyz[0] * _param_hy_alct_rol_man.get();
-			const float man_manual_motor = (_manual_control_setpoint.throttle + 1.f) * 0.5f * _param_hy_alct_mt_man.get();
-			const float man_manual_servo = _manual_control_setpoint.pitch * _param_hy_alct_sv_man.get();
-
-			hydro_allocate_message_msg.man_delta_motor = man_delta_motor;
-			hydro_allocate_message_msg.man_delta_servo = man_delta_servo;
-			hydro_allocate_message_msg.man_manual_motor = man_manual_motor;
-			hydro_allocate_message_msg.man_manual_servo = man_manual_servo;
-
-			hydro_motors_msg.control[_params.hy_rt_idx[0] - 1] =
-				math::constrain(man_manual_motor + man_delta_motor, 0.f, 1.f);
-			hydro_motors_msg.control[_params.hy_rt_idx[1] - 1] =
-				math::constrain(man_manual_motor - man_delta_motor, 0.f, 1.f);
-			hydro_servos_msg.control[_params.hy_sv_idx[0] - 1] =
-				math::constrain(man_manual_servo + man_delta_servo, -1.f, 1.f);
-			hydro_servos_msg.control[_params.hy_sv_idx[1] - 1] =
-				math::constrain(man_manual_servo - man_delta_servo, -1.f, 1.f);
+		// 自稳模式下，油门杆只限制推进器最大输出，不改变水翼分配结果。
+		if (stabilized_mode) {
+			const float throttle_limit = manual_throttle_to_norm(_manual_control_setpoint.throttle) *
+						     _param_hy_alct_mt_man.get();
+			left_motor = math::min(left_motor, throttle_limit);
+			right_motor = math::min(right_motor, throttle_limit);
 		}
+
+		set_motor_output(hydro_motors_msg, _params.hy_rt_idx[0], left_motor);
+		set_motor_output(hydro_motors_msg, _params.hy_rt_idx[1], right_motor);
+		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[0], x[0][0]);
+		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[1], x[1][0]);
 	}
 
 	// 话题：hydro_motors
@@ -514,18 +728,20 @@ void HydroAllocator::Run()
 	hydro_allocate_message_msg.timestamp = hrt_absolute_time();
 	_hydro_allocate_message_pub.publish(hydro_allocate_message_msg);
 
-	// 话题：hydro_tilt_message
-	// 来源：本控制分配器。
-	// 作用：保留已验证代码中的话题发布接口，供日志和下游工具使用；本分支不计算倾转控制量。
-	hydro_tilt_message_msg.timestamp = hrt_absolute_time();
-	_hydro_tilt_message_pub.publish(hydro_tilt_message_msg);
-
 	// 备用调度，防止回调丢失后模块停止运行。
 	ScheduleDelayed(100_ms);
 
 	perf_end(_loop_perf);
 }
 
+/**
+ * @brief 创建并启动 HydroAllocator 模块实例。
+ *
+ * @usage PX4 shell 执行 `hydro_allocator start` 时由 ModuleBase 调用。
+ * @param argc 命令行参数数量。
+ * @param argv 命令行参数数组。
+ * @return PX4_OK 表示启动成功，PX4_ERROR 表示启动失败。
+ */
 int HydroAllocator::task_spawn(int argc, char *argv[])
 {
 	HydroAllocator *instance = new HydroAllocator();
@@ -549,11 +765,26 @@ int HydroAllocator::task_spawn(int argc, char *argv[])
 	return PX4_ERROR;
 }
 
+/**
+ * @brief 处理 HydroAllocator 自定义命令。
+ *
+ * @usage 当前模块没有自定义命令；收到未知命令时打印用法。
+ * @param argc 命令行参数数量。
+ * @param argv 命令行参数数组。
+ * @return print_usage() 的返回值。
+ */
 int HydroAllocator::custom_command(int argc, char *argv[])
 {
 	return print_usage("unknown command");
 }
 
+/**
+ * @brief 打印 HydroAllocator 模块用法。
+ *
+ * @usage 命令错误、help 或启动失败时调用。
+ * @param reason 可选错误原因；不为空时先输出警告。
+ * @return PX4_OK。
+ */
 int HydroAllocator::print_usage(const char *reason)
 {
 	if (reason) {
@@ -570,6 +801,14 @@ HydroAllocator.
 	return 0;
 }
 
+/**
+ * @brief HydroAllocator C 链接入口函数。
+ *
+ * @usage PX4 模块加载器通过符号 `hydro_allocator_main` 进入，再交给 ModuleBase::main() 处理 start/stop/status 等命令。
+ * @param argc 命令行参数数量。
+ * @param argv 命令行参数数组。
+ * @return ModuleBase::main() 的返回值。
+ */
 extern "C" __EXPORT int hydro_allocator_main(int argc, char *argv[])
 {
 	return HydroAllocator::main(argc, argv);
