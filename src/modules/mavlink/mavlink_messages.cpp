@@ -44,6 +44,8 @@
 #include "mavlink_command_sender.h"
 #include "mavlink_simple_analyzer.h"
 
+#include "streams/DISABLED_STREAMS.hpp"
+
 #include <drivers/drv_pwm_output.h>
 #include <lib/conversion/rotation.h>
 #include <lib/geo/geo.h>
@@ -294,13 +296,13 @@ static const StreamListItem streams_list[] = {
 #if defined(VFR_HUD_HPP)
 	create_stream_list_item<MavlinkStreamVFRHUD>(),
 #endif // VFR_HUD_HPP
-#if defined(GPS_GLOBAL_ORIGIN_HPP)
+#if defined(GPS_GLOBAL_ORIGIN_HPP) && !MAVLINK_DISABLE_STREAM_GPS_GLOBAL_ORIGIN
 	create_stream_list_item<MavlinkStreamGpsGlobalOrigin>(),
 #endif // GPS_GLOBAL_ORIGIN_HPP
-#if defined(GPS_RAW_INT_HPP)
+#if defined(GPS_RAW_INT_HPP) && !MAVLINK_DISABLE_STREAM_GPS_RAW_INT
 	create_stream_list_item<MavlinkStreamGPSRawInt>(),
 #endif // GPS_RAW_INT_HPP
-#if defined(GPS2_RAW_HPP)
+#if defined(GPS2_RAW_HPP) && !MAVLINK_DISABLE_STREAM_GPS2_RAW
 	create_stream_list_item<MavlinkStreamGPS2Raw>(),
 #endif // GPS2_RAW_HPP
 #if defined(SYSTEM_TIME_HPP)
@@ -312,7 +314,7 @@ static const StreamListItem streams_list[] = {
 #if defined(TIMESYNC_HPP)
 	create_stream_list_item<MavlinkStreamTimesync>(),
 #endif // TIMESYNC_HPP
-#if defined(GLOBAL_POSITION_INT_HPP)
+#if defined(GLOBAL_POSITION_INT_HPP) && !MAVLINK_DISABLE_STREAM_GLOBAL_POSITION_INT
 	create_stream_list_item<MavlinkStreamGlobalPositionInt>(),
 #endif // GLOBAL_POSITION_INT_HPP
 #if defined(LANDING_TARGET_HPP)
@@ -336,7 +338,7 @@ static const StreamListItem streams_list[] = {
 #if defined(AUTOPILOT_STATE_FOR_GIMBAL_DEVICE_HPP)
 	create_stream_list_item<MavlinkStreamAutopilotStateForGimbalDevice>(),
 #endif // AUTOPILOT_STATE_FOR_GIMBAL_DEVICE_HPP
-#if defined(GIMBAL_DEVICE_ATTITUDE_STATUS_HPP)
+#if defined(GIMBAL_DEVICE_ATTITUDE_STATUS_HPP) && !MAVLINK_DISABLE_STREAM_GIMBAL_DEVICE_ATTITUDE_STATUS
 	create_stream_list_item<MavlinkStreamGimbalDeviceAttitudeStatus>(),
 #endif // GIMBAL_DEVICE_ATTITUDE_STATUS_HPP
 #if defined(GIMBAL_MANAGER_INFORMATION_HPP)
@@ -345,10 +347,10 @@ static const StreamListItem streams_list[] = {
 #if defined(GIMBAL_DEVICE_INFORMATION_HPP)
 	create_stream_list_item<MavlinkStreamGimbalDeviceInformation>(),
 #endif // GIMBAL_DEVICE_INFORMATION_HPP
-#if defined(GIMBAL_MANAGER_STATUS_HPP)
+#if defined(GIMBAL_MANAGER_STATUS_HPP) && !MAVLINK_DISABLE_STREAM_GIMBAL_MANAGER_STATUS
 	create_stream_list_item<MavlinkStreamGimbalManagerStatus>(),
 #endif // GIMBAL_MANAGER_STATUS_HPP
-#if defined(GIMBAL_DEVICE_SET_ATTITUDE_HPP)
+#if defined(GIMBAL_DEVICE_SET_ATTITUDE_HPP) && !MAVLINK_DISABLE_STREAM_GIMBAL_DEVICE_SET_ATTITUDE
 	create_stream_list_item<MavlinkStreamGimbalDeviceSetAttitude>(),
 #endif // GIMBAL_DEVICE_SET_ATTITUDE_HPP
 #if defined(HOME_POSITION_HPP)
@@ -403,7 +405,7 @@ static const StreamListItem streams_list[] = {
 #if defined(CAMERA_TRIGGER_HPP)
 	create_stream_list_item<MavlinkStreamCameraTrigger>(),
 #endif // CAMERA_TRIGGER_HPP
-#if defined(CAMERA_IMAGE_CAPTURED_HPP)
+#if defined(CAMERA_IMAGE_CAPTURED_HPP) && !MAVLINK_DISABLE_STREAM_CAMERA_IMAGE_CAPTURED
 	create_stream_list_item<MavlinkStreamCameraImageCaptured>(),
 #endif // CAMERA_IMAGE_CAPTURED_HPP
 #if defined(DISTANCE_SENSOR_HPP)
@@ -412,7 +414,7 @@ static const StreamListItem streams_list[] = {
 #if defined(EXTENDED_SYS_STATE_HPP)
 	create_stream_list_item<MavlinkStreamExtendedSysState>(),
 #endif // EXTENDED_SYS_STATE_HPP
-#if defined(ALTITUDE_HPP)
+#if defined(ALTITUDE_HPP) && !MAVLINK_DISABLE_STREAM_ALTITUDE
 	create_stream_list_item<MavlinkStreamAltitude>(),
 #endif // ALTITUDE_HPP
 #if defined(ADSB_VEHICLE_HPP)
@@ -424,7 +426,7 @@ static const StreamListItem streams_list[] = {
 #if defined(WIND_COV_HPP)
 	create_stream_list_item<MavlinkStreamWindCov>(),
 #endif // WIND_COV_HPP
-#if defined(MOUNT_ORIENTATION_HPP)
+#if defined(MOUNT_ORIENTATION_HPP) && !MAVLINK_DISABLE_STREAM_MOUNT_ORIENTATION
 	create_stream_list_item<MavlinkStreamMountOrientation>(),
 #endif // MOUNT_ORIENTATION_HPP
 #if defined(HIGH_LATENCY2_HPP)
@@ -469,7 +471,7 @@ static const StreamListItem streams_list[] = {
 #if defined(FLIGHT_INFORMATION_HPP)
 	create_stream_list_item<MavlinkStreamFlightInformation>(),
 #endif // FLIGHT_INFORMATION_HPP
-#if defined(GPS_STATUS_HPP)
+#if defined(GPS_STATUS_HPP) && !MAVLINK_DISABLE_STREAM_GPS_STATUS
 	create_stream_list_item<MavlinkStreamGPSStatus>(),
 #endif // GPS_STATUS_HPP
 #if defined(LINK_NODE_STATUS_HPP)

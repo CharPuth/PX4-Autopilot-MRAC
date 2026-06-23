@@ -54,7 +54,7 @@
 #include <px4_platform_common/defines.h>
 #include <px4_platform_common/module.h>
 #include <px4_platform_common/module_params.h>
-#include <px4_platform_common/px4_work_queue/ScheduledWorkItem.hpp>
+#include <px4_platform_common/px4_work_queue/WorkItem.hpp>
 
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
@@ -85,7 +85,7 @@ using namespace time_literals;
 
 class HydroPositionControl final : public ModuleBase<HydroPositionControl>,
 	public ModuleParams,
-	public px4::ScheduledWorkItem
+	public px4::WorkItem
 {
 public:
 	/**
@@ -137,7 +137,7 @@ public:
 
 private:
 	/**
-	 * @brief 模块主循环，由 vehicle_mocap_odometry 回调调度。
+	 * @brief 模块主循环，由 manual_control_setpoint 回调调度。
 	 *
 	 * @usage 内部完成参数更新、速度估计、姿态目标和期望力 setpoint 发布。
 	 */
@@ -164,11 +164,11 @@ private:
 	 */
 	void _reset_adaptive_controllers();
 
-	// 调度触发：本模块直接使用 vehicle_mocap_odometry 里的视觉/动捕位置。
-	uORB::SubscriptionCallbackWorkItem _mocap_odometry_sub{this, ORB_ID(vehicle_mocap_odometry)};
+	// 动捕位置输入：只在本轮遥控器触发的 Run() 中发现更新时进入速度/深度控制器。
+	uORB::Subscription _mocap_odometry_sub{ORB_ID(vehicle_mocap_odometry)};
 
-	// 任务1：读取遥控器输入
-	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
+	// 调度触发：只要有遥控器输入更新，就发布姿态 setpoint。
+	uORB::SubscriptionCallbackWorkItem _manual_control_setpoint_sub{this, ORB_ID(manual_control_setpoint)};
 
 	// 额外传感：姿态、加速度、角速度
 	uORB::Subscription _vehicle_attitude_sub{ORB_ID(vehicle_attitude)};               ///< 机体姿态 q_nb，用于速度从世界系转 body FRD

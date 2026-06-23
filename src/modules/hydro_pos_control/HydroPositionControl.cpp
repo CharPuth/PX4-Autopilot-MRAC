@@ -48,7 +48,7 @@ using math::radians;
  */
 HydroPositionControl::HydroPositionControl() :
 	ModuleParams(nullptr),
-	ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::nav_and_controllers),
+	WorkItem(MODULE_NAME, px4::wq_configurations::nav_and_controllers),
 	_loop_perf(perf_alloc(PC_ELAPSED, MODULE_NAME ": cycle"))
 {
 }
@@ -69,14 +69,14 @@ HydroPositionControl::~HydroPositionControl()
  * @brief 初始化模块订阅和调度触发源。
  *
  * @param 无。
- * @return true 表示 vehicle_mocap_odometry 回调注册成功；false 表示模块不能启动。
+ * @return true 表示 manual_control_setpoint 回调注册成功；false 表示模块不能启动。
  *
- * @usage `task_spawn()` 创建对象后立即调用；成功后由 vehicle_mocap_odometry 更新触发 Run()。
+ * @usage `task_spawn()` 创建对象后立即调用；成功后由遥控器输入更新触发 Run()。
  */
 bool HydroPositionControl::init()
 {
 	// 通过订阅回调保持模块被调度运行
-	if (!_mocap_odometry_sub.registerCallback()) {
+	if (!_manual_control_setpoint_sub.registerCallback()) {
 		PX4_ERR("callback registration failed");
 		return false;
 	}
@@ -180,7 +180,8 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 	_velocity_calc_params.outlier_min_gate = _pos_jump_gate; // 滑窗跳点剔除最小门限，单位 m
 	_velocity_calc_params.kalman.sigma_acc = _param_hy_kf_sig_acc.get(); // Kalman 加速度噪声，单位 m/s^2
 	_velocity_calc_params.kalman.sigma_acc_bias_rw = _param_hy_kf_sig_bias.get(); // Kalman 加速度零偏随机游走
-	_velocity_calc_params.kalman.sigma_lever_rw = _param_hy_kf_sig_lev.get(); // Kalman 杆臂随机游走，单位 m/sqrt(s)
+	_velocity_calc_params.kalman.sigma_lever_rw =
+		_param_hy_kf_sig_lev.get(); // Kalman 杆臂随机游走，单位 m/sqrt(s)
 	_velocity_calc_params.kalman.sigma_mocap_pos = _param_hy_kf_sig_pos.get(); // Kalman 位置测量噪声，单位 m
 	_velocity_calc_params.kalman.init_vel_std = _param_hy_kf_init_v.get(); // Kalman 初始速度标准差，单位 m/s
 	_velocity_calc_params.kalman.init_bias_std = _param_hy_kf_init_b.get(); // Kalman 初始加速度零偏标准差
@@ -257,40 +258,51 @@ void HydroPositionControl::_reset_adaptive_controllers()
 /**
  * @brief hydro_pos_control 主循环。
  *
- * @param 无；由 PX4 WorkQueue 在 vehicle_mocap_odometry 更新回调中调度。
+ * @param 无；由 PX4 WorkQueue 在 manual_control_setpoint 更新回调中调度。
  *
  * @usage 该函数完成传感器/参数更新、动捕位置到速度估计，以及期望角度/期望力输出发布。
  */
 void HydroPositionControl::Run()
 {
 	if (should_exit()) {   // 检查是否要退出。如果系统要求这个模块停止工作，
-		_mocap_odometry_sub.unregisterCallback(); // 就把回调取消，
+		_manual_control_setpoint_sub.unregisterCallback(); // 就把回调取消，
 		exit_and_cleanup();                   // 然后收尾退出。
 		return;
 	}
 
 	perf_begin(_loop_perf);   // 开始给这次循环计时。
 
-	// 用 vehicle_mocap_odometry 更新触发调度，position[0..2] 作为当前的位置测量。
-	if (_mocap_odometry_sub.update(&_mocap_odometry)) {
-		// 本次控制循环时间戳（us）。用于 uORB 消息的 timestamp/timestamp_sample。
-		const hrt_abstime now = hrt_absolute_time();
-		_vehicle_status_sub.update(&_vehicle_status);
-		const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
+	if (!_manual_control_setpoint_sub.update(&_manual_control_setpoint)) {
+		perf_end(_loop_perf);
+		return;
+	}
 
+	// 本次控制循环时间戳（us）。用于 uORB 消息的 timestamp/timestamp_sample。
+	const hrt_abstime now = hrt_absolute_time();
+
+	_vehicle_status_sub.update(&_vehicle_status);
+	const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
+
+	if (!in_stab) {
+		_last_fx_sp = 0.0f;
+		_last_fz_sp = 0.0f;
+	}
+
+	// 参数更新
+	if (_parameter_update_sub.updated()) {
+		parameter_update_s param_update{};
+		_parameter_update_sub.copy(&param_update);
+		updateParams();
+		_update_cached_params_from_param_system();
+	}
+
+	_ensure_cached_params_initialized();
+
+	// 速度和深度控制器仍然只在 vehicle_mocap_odometry 更新时运行。
+	if (_mocap_odometry_sub.update(&_mocap_odometry)) {
 		if (in_stab && !_was_in_stab) {
 			_reset_adaptive_controllers();
 		}
-
-		// 参数更新
-		if (_parameter_update_sub.updated()) {
-			parameter_update_s param_update{};
-			_parameter_update_sub.copy(&param_update);
-			updateParams();
-			_update_cached_params_from_param_system();
-		}
-
-		_ensure_cached_params_initialized();
 
 		// dt (s)
 		float dt = 0.f;
@@ -442,9 +454,8 @@ void HydroPositionControl::Run()
 		}
 
 		// =====================
-		// 统一发布：期望力 + 期望角度
+		// 发布期望力
 		// =====================
-		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
 		_hydro_allocate_message_sub.update(&_hydro_allocate_message);
 
 		float fx_sp = 0.0f;
@@ -518,23 +529,22 @@ void HydroPositionControl::Run()
 		thrust_sp.xyz[2] = fz_sp;
 		_hydro_thrust_sp_pub.publish(thrust_sp);
 
-		vehicle_attitude_setpoint_s att_sp{};
-		att_sp.timestamp = now;
-		att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max,
-						    -_manual_roll_max, _manual_roll_max);
-		att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max,
-						     -_manual_pitch_max, _manual_pitch_max);
-		att_sp.yaw_body = NAN;
-		att_sp.yaw_sp_move_rate = 0.f;
-		att_sp.thrust_body[0] = fx_sp;
-		att_sp.thrust_body[1] = 0.f;
-		att_sp.thrust_body[2] = fz_sp;
-		_attitude_sp_pub.publish(att_sp);
-
 		_was_in_stab = in_stab;
 	}
 
-	ScheduleDelayed(100_ms);  // 启动第一次周期运行
+	vehicle_attitude_setpoint_s att_sp{};
+	att_sp.timestamp = now;
+	att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max,
+					    -_manual_roll_max, _manual_roll_max);
+	att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max,
+					     -_manual_pitch_max, _manual_pitch_max);
+	att_sp.yaw_body = NAN;
+	att_sp.yaw_sp_move_rate = 0.f;
+	att_sp.thrust_body[0] = _last_fx_sp;
+	att_sp.thrust_body[1] = 0.f;
+	att_sp.thrust_body[2] = _last_fz_sp;
+	_attitude_sp_pub.publish(att_sp);
+
 	perf_end(_loop_perf);
 }
 
