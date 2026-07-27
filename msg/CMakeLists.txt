@@ -254,9 +254,10 @@ set(msg_files
 	YawEstimatorStatus.msg
 	DepthFusion.msg
 	DepthEstimated.msg
-	HydroAllocateMessage.msg
+	# HydroAllocateMessage.msg
+	HydroAllocationResidual.msg
 	HydroDepthControlMessage.msg
-	HydroTiltMessage.msg
+	HydroVelocity.msg
 	WaterLevel.msg
 )
 list(SORT msg_files)

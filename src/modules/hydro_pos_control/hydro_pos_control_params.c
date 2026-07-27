@@ -39,6 +39,17 @@
  */
 
 /**
+ * Enable hydro thrust scaling by battery voltage.
+ *
+ * When enabled, hydro_pos_control multiplies the final Fx/Fz setpoints by the
+ * valid compensation factor supplied in battery_status.scale.
+ *
+ * @boolean
+ * @group Hydro Position Control
+ */
+PARAM_DEFINE_INT32(HY_BAT_SCALE_EN, 0);
+
+/**
  * Hydro depth setpoint
  *
  * The depth setpoint for an altitude controlled mode.
@@ -51,6 +62,35 @@
  * @group Hydro Position Control
  */
 PARAM_DEFINE_FLOAT(HY_DEPTH_SP, 0.f);
+
+/**
+ * Hydro speed setpoint
+ *
+ * The non-negative resultant speed setpoint used by the hydro speed controller.
+ *
+ * @unit m/s
+ * @min 0.0
+ * @decimal 2
+ * @increment 0.01
+ * @group Hydro Position Control
+ */
+PARAM_DEFINE_FLOAT(HY_SPEED_SP, 0.f);
+
+/**
+ * Alternative speed used when velocity measurement is unavailable.
+ *
+ * hydro_pos_control publishes the square of this non-negative speed through
+ * hydro_velocity.speed_squared when the selected estimator has no valid output
+ * or the mocap input times out.
+ *
+ * @unit m/s
+ * @min 0.0
+ * @max 15.0
+ * @decimal 2
+ * @increment 0.01
+ * @group Hydro Position Control
+ */
+PARAM_DEFINE_FLOAT(HY_ALT_SPEED, 1.0f);
 
 /**
  * Position jump rejection gate for debug_vect velocity derivative.
@@ -81,6 +121,285 @@ PARAM_DEFINE_FLOAT(HY_POS_JMP_GATE, 0.15f);
  * @group Hydro Position Control
  */
 PARAM_DEFINE_INT32(HY_VEL_METHOD, 0);
+
+/**
+ * STAB force controller method.
+ *
+ * Selects the depth and speed force controllers used by hydro_pos_control in
+ * STAB mode. Other navigation modes keep their existing behavior.
+ *
+ * @value 0 PID
+ * @value 1 MRAC
+ * @min 0
+ * @max 1
+ * @group Hydro Position Control
+ */
+PARAM_DEFINE_INT32(HY_CTRL_METHOD, 0);
+
+/**
+ * Longitudinal speed PID proportional gain.
+ *
+ * The speed error is the commanded resultant speed minus the measured
+ * resultant speed. This gain converts that error to body-x force.
+ * The default is a fixed initial tuning value that preserves the former
+ * nominal response; it is not recalculated from any MRAC parameter at runtime.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_V_PID_P, 5.954f);
+
+/**
+ * Longitudinal speed PID integral gain.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_V_PID_I, 0.0f);
+
+/**
+ * Longitudinal speed PID derivative gain.
+ *
+ * The derivative is taken from the measured speed to avoid setpoint kick.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_V_PID_D, 0.0f);
+
+/**
+ * Longitudinal speed force feed-forward gain.
+ *
+ * This gain multiplies the commanded resultant speed and adds the result to
+ * the speed PID force output.
+ *
+ * @min -1000.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_V_PID_FF, 0.0f);
+
+/**
+ * Longitudinal speed PID integral-output limit.
+ *
+ * This limits the I term itself, in newtons. Zero disables the separate I-term
+ * limit; the final output remains limited by HY_MIN_THRUST/HY_MAX_THRUST.
+ *
+ * @unit N
+ * @min 0.0
+ * @max 500.0
+ * @decimal 2
+ * @increment 0.1
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_V_PID_IMAX, 5.0f);
+
+/**
+ * Longitudinal speed PID error deadband.
+ *
+ * @unit m/s
+ * @min 0.0
+ * @max 10.0
+ * @decimal 3
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_V_PID_DB, 0.01f);
+
+/**
+ * Depth-position outer-loop PID proportional gain.
+ *
+ * The outer loop converts depth error to a downward-positive vertical-speed
+ * setpoint for the depth-velocity inner loop.
+ * Together with the default inner-loop P gain, the default approximates the
+ * former direct depth PD response before vertical-speed saturation. Both gains
+ * are now independent QGC parameters.
+ *
+ * @min 0.0
+ * @max 100.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DP_PID_P, 1.111f);
+
+/**
+ * Depth-position outer-loop PID integral gain.
+ *
+ * @min 0.0
+ * @max 100.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DP_PID_I, 0.0f);
+
+/**
+ * Depth-position outer-loop PID derivative gain.
+ *
+ * The derivative is taken from measured depth and therefore supplies damping
+ * without a derivative kick when HY_DEPTH_SP changes.
+ *
+ * @min 0.0
+ * @max 100.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DP_PID_D, 0.0f);
+
+/**
+ * Depth-position outer-loop integral-output limit.
+ *
+ * This limits the outer-loop I term in m/s. Zero disables its separate limit;
+ * the complete outer-loop output remains limited by +/-HY_DP_VEL_MAX.
+ *
+ * @unit m/s
+ * @min 0.0
+ * @max 10.0
+ * @decimal 3
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DP_PID_IMAX, 1.0f);
+
+/**
+ * Depth-position outer-loop error deadband.
+ *
+ * @unit m
+ * @min 0.0
+ * @max 10.0
+ * @decimal 3
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DP_PID_DB, 0.01f);
+
+/**
+ * Absolute vertical-speed setpoint limit from the depth-position outer loop.
+ *
+ * The outer-loop output is limited symmetrically to +/- this value. Depth and
+ * vertical speed are positive downward.
+ *
+ * @unit m/s
+ * @min 0.0
+ * @max 10.0
+ * @decimal 2
+ * @increment 0.1
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DP_VEL_LIM, 1.0f);
+
+/**
+ * Depth-velocity inner-loop PID proportional gain.
+ *
+ * The inner loop converts downward-positive vertical-speed error to body-z
+ * force in newtons.
+ * Together with the default outer-loop P gain, the default approximates the
+ * former direct depth PD response before vertical-speed saturation. Both gains
+ * are now independent QGC parameters.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DV_PID_P, 10.717f);
+
+/**
+ * Depth-velocity inner-loop PID integral gain.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DV_PID_I, 0.0f);
+
+/**
+ * Depth-velocity inner-loop PID derivative gain.
+ *
+ * The derivative is taken from measured vertical speed to avoid setpoint kick.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DV_PID_D, 0.0f);
+
+/**
+ * Depth-velocity force feed-forward gain.
+ *
+ * This gain multiplies the vertical-speed setpoint and adds the result to the
+ * inner-loop force output before the HY_G_BAR trim is applied.
+ *
+ * @min -1000.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DV_PID_FF, 0.0f);
+
+/**
+ * Depth-velocity inner-loop integral-output limit.
+ *
+ * This limits the I term itself in newtons. Zero disables the separate I-term
+ * limit; final Fz remains limited by HY_FZ_MIN/HY_FZ_MAX.
+ *
+ * @unit N
+ * @min 0.0
+ * @max 500.0
+ * @decimal 2
+ * @increment 0.1
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DV_PID_IMAX, 50.0f);
+
+/**
+ * Depth-velocity inner-loop error deadband.
+ *
+ * @unit m/s
+ * @min 0.0
+ * @max 10.0
+ * @decimal 3
+ * @increment 0.01
+ * @group Hydro PID
+ */
+PARAM_DEFINE_FLOAT(HY_DV_PID_DB, 0.01f);
+
+/**
+ * Debug array publication type.
+ *
+ * Selects which debug_array payload hydro_pos_control publishes.
+ *
+ * 0: velocity estimator comparison.
+ * 1: control state and force outputs.
+ * 2: allocation residual input and treated residual.
+ *
+ * @value 0 Velocity
+ * @value 1 Control
+ * @value 2 Residual
+ * @min 0
+ * @max 2
+ * @group Hydro Position Control
+ */
+PARAM_DEFINE_INT32(HY_DBG_TYPE, 0);
 
 /**
  * Sliding-window sample count for velocity calculation.
@@ -275,7 +594,7 @@ PARAM_DEFINE_FLOAT(HY_KF_LEV_Z, 0.0f);
 
 /**
  * =====================
- * MRAC (Depth/Speed) parameters
+ * MRAC (Depth/Speed) model parameters
  * =====================
  */
 
@@ -292,7 +611,7 @@ PARAM_DEFINE_FLOAT(HY_KF_LEV_Z, 0.0f);
 PARAM_DEFINE_FLOAT(HY_MASS, 2.977f);
 
 /**
- * Net gravity / trim force used in DepthMRAC initialization.
+ * Net gravity / trim force used by the depth PID and DepthMRAC.
  *
  * @unit N
  * @min -500.0
@@ -304,19 +623,7 @@ PARAM_DEFINE_FLOAT(HY_MASS, 2.977f);
 PARAM_DEFINE_FLOAT(HY_G_BAR, 0.0f);
 
 /**
- * Max thrust magnitude used for speed channel limit design.
- *
- * @unit N
- * @min 0.0
- * @max 500.0
- * @decimal 3
- * @increment 0.1
- * @group Hydro MRAC
- */
-PARAM_DEFINE_FLOAT(HY_T_MAX, 50.0f);
-
-/**
- * Depth MRAC reference model natural frequency.
+ * Depth reference-model natural frequency used by MRAC.
  *
  * @unit rad/s
  * @min 0.1
@@ -328,7 +635,7 @@ PARAM_DEFINE_FLOAT(HY_T_MAX, 50.0f);
 PARAM_DEFINE_FLOAT(HY_D_OMEGA, 2.0f);
 
 /**
- * Depth MRAC reference model damping ratio.
+ * Depth reference-model damping ratio used by MRAC.
  *
  * @unit
  * @min 0.1
@@ -364,19 +671,91 @@ PARAM_DEFINE_FLOAT(HY_D_LMIN, 0.2f);
 PARAM_DEFINE_FLOAT(HY_D_TMAX, 50.0f);
 
 /**
- * Depth MRAC Gamma diagonal (6 elements).
+ * Depth MRAC control-effectiveness learning rate.
  *
+ * Gamma gain for the Fz command regressor used to adapt Lambda.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
  * @group Hydro MRAC
  */
 PARAM_DEFINE_FLOAT(HY_D_G0, 0.0f);
+
+/**
+ * Depth MRAC linear vertical-speed learning rate.
+ *
+ * Gamma gain for the vertical-speed regressor w.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_D_G1, 0.0f);
+
+/**
+ * Depth MRAC quadratic vertical-speed learning rate.
+ *
+ * Gamma gain for the quadratic vertical-speed regressor w*abs(w).
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_D_G2, 0.0f);
+
+/**
+ * Depth MRAC quadratic forward-speed learning rate.
+ *
+ * Gamma gain for the quadratic forward-speed regressor u*abs(u).
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_D_G3, 0.0f);
+
+/**
+ * Depth MRAC pitch-coupling learning rate.
+ *
+ * Gamma gain for the forward-speed and pitch-rate regressor u*q.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_D_G4, 0.0f);
+
+/**
+ * Depth MRAC constant-disturbance learning rate.
+ *
+ * Gamma gain for the constant regressor used to adapt steady disturbances.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_D_G5, 0.0f);
 
 /**
- * Speed MRAC reference model pole (lambda).
+ * Speed reference-model pole used by MRAC (lambda).
  *
  * @unit 1/s
  * @min 0.1
@@ -412,26 +791,125 @@ PARAM_DEFINE_FLOAT(HY_V_LMIN, 0.2f);
 PARAM_DEFINE_FLOAT(HY_V_TMAX, 50.0f);
 
 /**
- * Speed MRAC Gamma diagonal (6 elements).
+ * Speed MRAC control-effectiveness learning rate.
  *
+ * Gamma gain for the Fx command regressor used to adapt Lambda.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
  * @group Hydro MRAC
  */
 PARAM_DEFINE_FLOAT(HY_V_G0, 0.0f);
+
+/**
+ * Speed MRAC linear forward-speed learning rate.
+ *
+ * Gamma gain for the forward-speed regressor u.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_V_G1, 0.0f);
+
+/**
+ * Speed MRAC quadratic forward-speed learning rate.
+ *
+ * Gamma gain for the quadratic forward-speed regressor u*abs(u).
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_V_G2, 0.0f);
+
+/**
+ * Speed MRAC quadratic vertical-speed learning rate.
+ *
+ * Gamma gain for the quadratic vertical-speed regressor w*abs(w).
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_V_G3, 0.0f);
+
+/**
+ * Speed MRAC pitch-coupling learning rate.
+ *
+ * Gamma gain for the vertical-speed and pitch-rate regressor w*q.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_V_G4, 0.0f);
+
+/**
+ * Speed MRAC constant-disturbance learning rate.
+ *
+ * Gamma gain for the constant regressor used to adapt steady disturbances.
+ * A value of 0 disables learning for this adaptive state.
+ *
+ * @min 0.0
+ * @max 1000.0
+ * @decimal 4
+ * @increment 0.01
+ * @group Hydro MRAC
+ */
 PARAM_DEFINE_FLOAT(HY_V_G5, 0.0f);
 
 /**
- * Output force limits used by MRAC (provided to library from top module).
+ * Output force limits used by PID and MRAC (provided by the top-level module).
  *
  * @group Hydro MRAC
  */
 PARAM_DEFINE_FLOAT(HY_FZ_MIN, -50.0f);
 PARAM_DEFINE_FLOAT(HY_FZ_MAX, 50.0f);
-PARAM_DEFINE_FLOAT(HY_FX_MIN, -50.0f);
-PARAM_DEFINE_FLOAT(HY_FX_MAX, 50.0f);
+
+/**
+ * Minimum longitudinal thrust command.
+ *
+ * This lower limit is applied to the Fx command generated by the hydro speed
+ * controller. The default preserves the former symmetric +/-26 N limit.
+ *
+ * @unit N
+ * @min -500.0
+ * @max 0.0
+ * @decimal 1
+ * @increment 0.1
+ * @group Hydro MRAC
+ */
+PARAM_DEFINE_FLOAT(HY_MIN_THRUST, -5.0f);
+
+/**
+ * Maximum thrust of a single underwater thruster.
+ *
+ * This physical limit is used by hydro_pos_control to cap Fx commands and by
+ * hydro_allocator to normalize individual thruster outputs.
+ *
+ * @unit N
+ * @min 0.0
+ * @decimal 1
+ * @increment 0.1
+ * @group Hydro MRAC
+ */
+PARAM_DEFINE_FLOAT(HY_MAX_THRUST, 30.0f);
 
 /**
  * =====================
@@ -464,87 +942,47 @@ PARAM_DEFINE_FLOAT(HY_POS_R_MAX, 45.0f);
 PARAM_DEFINE_FLOAT(HY_POS_P_MAX, 30.0f);
 
 /**
- * =====================
- * MANUAL mode output limits (non-normalized)
- * =====================
- */
-
-/**
- * Manual Fx minimum.
+ * Pitch setpoint offset (pitch at level flight)
  *
- * @unit N
+ * An airframe specific offset of the pitch setpoint in degrees, the value is
+ * added to the pitch setpoint and should correspond to the pitch at
+ * typical cruise speed of the airframe.
+ *
+ * @unit deg
+ * @min -90.0
+ * @max 90.0
+ * @decimal 1
+ * @increment 0.5
  * @group Hydro Position Control
  */
-PARAM_DEFINE_FLOAT(HY_FX_MAN_MIN, -50.0f);
+PARAM_DEFINE_FLOAT(HY_PSP_OFF, 0.0f);
 
 /**
- * Manual Fx maximum.
+ * Manual throttle-to-Fx output limit.
  *
- * @unit N
+ * Limits the normalized Fx setpoint generated from the throttle stick when
+ * hydro_pos_control falls back to manual thrust because mocap is unavailable.
+ *
+ * @unit norm
+ * @min 0.0
+ * @max 1.0
+ * @decimal 2
+ * @increment 0.01
  * @group Hydro Position Control
  */
-PARAM_DEFINE_FLOAT(HY_FX_MAN_MAX, 50.0f);
+PARAM_DEFINE_FLOAT(HY_MAN_FX_THR, 0.5f);
 
 /**
- * Manual Fz minimum.
+ * Manual pitch-to-Fz output limit.
  *
- * @unit N
+ * Limits the normalized Fz setpoint generated from the pitch stick when
+ * hydro_pos_control falls back to manual thrust because mocap is unavailable.
+ *
+ * @unit norm
+ * @min 0.0
+ * @max 1.0
+ * @decimal 2
+ * @increment 0.01
  * @group Hydro Position Control
  */
-PARAM_DEFINE_FLOAT(HY_FZ_MAN_MIN, -50.0f);
-
-/**
- * Manual Fz maximum.
- *
- * @unit N
- * @group Hydro Position Control
- */
-PARAM_DEFINE_FLOAT(HY_FZ_MAN_MAX, 50.0f);
-
-/**
- * Manual Tx minimum.
- *
- * @unit Nm
- * @group Hydro Position Control
- */
-PARAM_DEFINE_FLOAT(HY_TX_MAN_MIN, -10.0f);
-
-/**
- * Manual Tx maximum.
- *
- * @unit Nm
- * @group Hydro Position Control
- */
-PARAM_DEFINE_FLOAT(HY_TX_MAN_MAX, 10.0f);
-
-/**
- * Manual Ty minimum.
- *
- * @unit Nm
- * @group Hydro Position Control
- */
-PARAM_DEFINE_FLOAT(HY_TY_MAN_MIN, -10.0f);
-
-/**
- * Manual Ty maximum.
- *
- * @unit Nm
- * @group Hydro Position Control
- */
-PARAM_DEFINE_FLOAT(HY_TY_MAN_MAX, 10.0f);
-
-/**
- * Manual Tz minimum.
- *
- * @unit Nm
- * @group Hydro Position Control
- */
-PARAM_DEFINE_FLOAT(HY_TZ_MAN_MIN, -10.0f);
-
-/**
- * Manual Tz maximum.
- *
- * @unit Nm
- * @group Hydro Position Control
- */
-PARAM_DEFINE_FLOAT(HY_TZ_MAN_MAX, 10.0f);
+PARAM_DEFINE_FLOAT(HY_MAN_FZ_THR, 0.5f);

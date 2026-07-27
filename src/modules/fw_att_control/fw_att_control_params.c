@@ -214,6 +214,34 @@ PARAM_DEFINE_FLOAT(FW_WR_FF, 0.2f);
 PARAM_DEFINE_FLOAT(FW_PSP_OFF, 0.0f);
 
 /**
+ * Tail pitch setpoint source in stabilized manual flight.
+ *
+ * Selects whether the tail pitch attitude target is generated from the
+ * manual pitch stick or read directly from FW_TAIL_P_SP.
+ *
+ * @value 0 Manual pitch stick
+ * @value 1 QGC parameter FW_TAIL_P_SP
+ * @group FW Attitude Control
+ */
+PARAM_DEFINE_INT32(FW_TAIL_P_SRC, 0);
+
+/**
+ * Tail pitch attitude setpoint.
+ *
+ * Absolute pitch attitude target used when FW_TAIL_P_SRC is set to 1.
+ * This parameter only replaces the manual-stick pitch target in stabilized
+ * manual flight; AUTO and OFFBOARD keep their original setpoint sources.
+ *
+ * @unit deg
+ * @min -90.0
+ * @max 90.0
+ * @decimal 1
+ * @increment 0.5
+ * @group FW Attitude Control
+ */
+PARAM_DEFINE_FLOAT(FW_TAIL_P_SP, 0.0f);
+
+/**
  * Maximum manually added yaw rate
  *
  * This is the maximally added yaw rate setpoint from the yaw stick in any attitude controlled flight mode.

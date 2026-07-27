@@ -55,7 +55,8 @@ uint8_t VelocityCalc::OneDimesionCalc(uint8_t times, float position, hrt_abstime
 		return 0;
 	}
 
-	const hrt_abstime now = (timestamp != 0) ? timestamp : hrt_absolute_time(); // 当前样本时间戳，优先使用外部传入采样时刻
+	const hrt_abstime now = (timestamp != 0) ? timestamp :
+				hrt_absolute_time(); // 当前样本时间戳，优先使用外部传入采样时刻
 
 	if (_window != times) {
 		reset();
@@ -149,7 +150,8 @@ void VelocityCalc::reset()
 void VelocityCalc::resetKalman(hrt_abstime timestamp, const matrix::Vector3f &position,
 			       const matrix::Vector3f &velocity, const matrix::Vector3f &accel_bias)
 {
-	matrix::Dcmf R_identity; // 无姿态输入的旧接口使用 R_WR = I；完整动捕融合路径会在 updateKalman() 中用真实姿态初始化
+	matrix::Dcmf
+	R_identity; // 无姿态输入的旧接口使用 R_WR = I；完整动捕融合路径会在 updateKalman() 中用真实姿态初始化
 	R_identity.setIdentity();
 	_kalman.reset(position, R_identity, velocity, accel_bias, kalmanCoreParams());
 
@@ -230,6 +232,109 @@ bool VelocityCalc::update(const matrix::Vector3f &position, hrt_abstime timestam
 	}
 
 	return updateSlidingWindow3D(position, timestamp, _params);
+}
+
+/**
+ * @brief 仅用 IMU 量测做卡尔曼状态预测。
+ *
+ * @param timestamp IMU 预测时间戳，单位 us。
+ * @param accel_body body FRD 加速度，包含重力，单位 m/s^2。
+ * @param q_nb body 到世界系姿态四元数。
+ * @param params 当前速度估计参数。
+ * @return true 表示预测执行成功。
+ */
+bool VelocityCalc::predict(hrt_abstime timestamp, const matrix::Vector3f &accel_body, const matrix::Quatf &q_nb,
+			   const Params &params)
+{
+	if (_params.method != params.method) {
+		setParams(params);
+	}
+
+	if (!vectorFinite(accel_body) || !q_nb.isAllFinite() || (timestamp == 0)) {
+		return false;
+	}
+
+	if (!_kf_initialized || _params.method != params.method) {
+		return false;
+	}
+
+	setParams(params);
+	predictKalman(timestamp, accel_body, q_nb);
+	_position = _kalman.position();
+	_velocity = _kalman.velocity();
+	_accel_bias = _kalman.accelBias();
+	_vel = _velocity(0);
+
+	return true;
+}
+
+/**
+ * @brief 仅用位置观测做卡尔曼修正。
+ *
+ * @param timestamp 位置观测时间戳，单位 us。
+ * @param position 世界系位置，单位 m。
+ * @param q_nb 可选的 body 到世界系姿态四元数。
+ * @param params 当前速度估计参数。
+ * @return true 表示修正完成并可用于速度输出。
+ */
+bool VelocityCalc::correct(hrt_abstime timestamp, const matrix::Vector3f &position, const matrix::Quatf *q_nb,
+			   const Params &params)
+{
+	setParams(params);
+
+	if (!vectorFinite(position) || (timestamp == 0)) {
+		reset();
+		return false;
+	}
+
+	if (_params.method != params.method) {
+		return false;
+	}
+
+	if (!_kf_initialized) {
+		matrix::Dcmf R_wr;
+		R_wr.setIdentity();
+
+		if (q_nb != nullptr && q_nb->isAllFinite()) {
+			matrix::Quatf q_normalized = *q_nb;
+			q_normalized.normalize();
+			R_wr = matrix::Dcmf(q_normalized);
+		}
+
+		_kalman.reset(position, R_wr, matrix::Vector3f{}, matrix::Vector3f{}, kalmanCoreParams());
+		_position = _kalman.position();
+		_velocity = _kalman.velocity();
+		_accel_bias = _kalman.accelBias();
+		_kf_time = timestamp;
+		_kf_initialized = true;
+		_have_last_imu = false;
+
+		return false;
+	}
+
+	matrix::Dcmf R_wr;
+	R_wr.setIdentity();
+	bool have_rigid_attitude = false;
+
+	if (q_nb != nullptr && q_nb->isAllFinite()) {
+		matrix::Quatf q_normalized(*q_nb);
+		q_normalized.normalize();
+		R_wr = matrix::Dcmf(q_normalized);
+		have_rigid_attitude = true;
+	}
+
+	if (timestamp + static_cast<hrt_abstime>(OUT_OF_SEQUENCE_TOLERANCE_US) < _kf_time) {
+		return false;
+	}
+
+	const bool updated = correctKalmanPosition(position, have_rigid_attitude ? &R_wr : nullptr);
+
+	_position = _kalman.position();
+	_velocity = _kalman.velocity();
+	_accel_bias = _kalman.accelBias();
+	_vel = _velocity(0);
+
+	return updated;
 }
 
 /**
@@ -318,12 +423,16 @@ bool VelocityCalc::isOutlier(float position, hrt_abstime timestamp, float outlie
 	}
 
 	const uint8_t start = (_sample_count < _window) ? 0 : _index;          // 当前窗口中最老样本的索引
-	const double t = static_cast<double>(timestamp - _time[start]) * 1e-6; // 新样本相对窗口起点的时间，单位 s
-	const double expected_position = intercept + slope * t;               // 按当前趋势预测的新样本位置，单位 m
-	const double residual = fabs(static_cast<double>(position) - expected_position); // 新样本位置残差绝对值，单位 m
+	const double t = static_cast<double>(timestamp - _time[start]) *
+			 1e-6; // 新样本相对窗口起点的时间，单位 s
+	const double expected_position = intercept + slope *
+					 t;               // 按当前趋势预测的新样本位置，单位 m
+	const double residual = fabs(static_cast<double>(position) -
+				     expected_position); // 新样本位置残差绝对值，单位 m
 	const double min_gate = (PX4_ISFINITE(outlier_min_gate) && (outlier_min_gate > 0.0f)) ?
 				static_cast<double>(outlier_min_gate) : static_cast<double>(DEFAULT_OUTLIER_MIN_GATE); // 用户给定的最小门限
-	const double gate = fmax(min_gate, static_cast<double>(OUTLIER_SIGMA_GATE) * rms); // 实际门限：最小门限和 RMS 自适应门限取大
+	const double gate = fmax(min_gate, static_cast<double>(OUTLIER_SIGMA_GATE) *
+				 rms); // 实际门限：最小门限和 RMS 自适应门限取大
 
 	return residual > gate;
 }
@@ -421,7 +530,8 @@ bool VelocityCalc::updateKalman(const matrix::Vector3f &position, hrt_abstime ti
 		return false;
 	}
 
-	const bool updated = correctKalmanPosition(position, have_rigid_attitude ? &R_wr : nullptr); // 本次位置观测是否通过门限并完成校正
+	const bool updated = correctKalmanPosition(position,
+			     have_rigid_attitude ? &R_wr : nullptr); // 本次位置观测是否通过门限并完成校正
 
 	_position = _kalman.position();
 	_velocity = _kalman.velocity();
@@ -593,7 +703,8 @@ bool VelocityCalc::axisOneDimensionCalc(uint8_t axis, uint8_t times, float posit
 		return false;
 	}
 
-	const hrt_abstime now = (timestamp != 0) ? timestamp : hrt_absolute_time(); // 当前轴位置样本的时间戳，单位 us
+	const hrt_abstime now = (timestamp != 0) ? timestamp :
+				hrt_absolute_time(); // 当前轴位置样本的时间戳，单位 us
 
 	if (_window3[axis] != times) {
 		resetAxis(axis);
@@ -665,7 +776,8 @@ bool VelocityCalc::axisFitLine(uint8_t axis, uint8_t count, double &slope, doubl
 	}
 
 	const uint8_t start = (_sample_count3[axis] < _window3[axis]) ? 0 : _index3[axis]; // 当前轴窗口最老样本索引
-	const hrt_abstime t0 = _time3[axis][start];                                        // 当前轴拟合时间零点，单位 us
+	const hrt_abstime t0 =
+		_time3[axis][start];                                        // 当前轴拟合时间零点，单位 us
 
 	double sum_t = 0.0;  // 当前轴 sum(t)
 	double sum_p = 0.0;  // 当前轴 sum(position)
@@ -733,13 +845,18 @@ bool VelocityCalc::axisIsOutlier(uint8_t axis, float position, hrt_abstime times
 		return false;
 	}
 
-	const uint8_t start = (_sample_count3[axis] < _window3[axis]) ? 0 : _index3[axis];          // 当前轴窗口最老样本索引
-	const double t = static_cast<double>(timestamp - _time3[axis][start]) * 1e-6;               // 新样本相对当前轴窗口起点的时间，单位 s
-	const double expected_position = intercept + slope * t;                                     // 当前轴按趋势预测的位置，单位 m
-	const double residual = fabs(static_cast<double>(position) - expected_position);             // 当前轴新样本残差绝对值，单位 m
+	const uint8_t start = (_sample_count3[axis] < _window3[axis]) ? 0 :
+			      _index3[axis];          // 当前轴窗口最老样本索引
+	const double t = static_cast<double>(timestamp - _time3[axis][start]) *
+			 1e-6;               // 新样本相对当前轴窗口起点的时间，单位 s
+	const double expected_position = intercept + slope *
+					 t;                                     // 当前轴按趋势预测的位置，单位 m
+	const double residual = fabs(static_cast<double>(position) -
+				     expected_position);             // 当前轴新样本残差绝对值，单位 m
 	const double min_gate = (PX4_ISFINITE(outlier_min_gate) && (outlier_min_gate > 0.0f)) ?
 				static_cast<double>(outlier_min_gate) : static_cast<double>(DEFAULT_OUTLIER_MIN_GATE); // 当前轴最小跳变门限
-	const double gate = fmax(min_gate, static_cast<double>(OUTLIER_SIGMA_GATE) * rms);                 // 当前轴最终跳变门限
+	const double gate = fmax(min_gate, static_cast<double>(OUTLIER_SIGMA_GATE) *
+				 rms);                 // 当前轴最终跳变门限
 
 	return residual > gate;
 }

@@ -73,55 +73,70 @@ PARAM_DEFINE_FLOAT(HY_P_TC, 0.2f);
 /**
  * Maximum positive / up pitch rate setpoint
  *
- * @unit deg/s
+ * @unit rad/s
  * @min 0.0
- * @max 180
- * @decimal 1
- * @increment 0.5
+ * @max 3.142
+ * @decimal 3
+ * @increment 0.01
  * @group Hydro Attitude Control
  */
-PARAM_DEFINE_FLOAT(HY_P_RMAX_POS, 120.0f);
+PARAM_DEFINE_FLOAT(HY_P_RMAX_POS, 1.2f);
 
 /**
  * Maximum negative / down pitch rate setpoint
  *
- * @unit deg/s
+ * @unit rad/s
  * @min 0.0
- * @max 180
- * @decimal 1
- * @increment 0.5
+ * @max 3.142
+ * @decimal 3
+ * @increment 0.01
  * @group Hydro Attitude Control
  */
-PARAM_DEFINE_FLOAT(HY_P_RMAX_NEG, 120.0f);
+PARAM_DEFINE_FLOAT(HY_P_RMAX_NEG, 1.2f);
 
 /**
  * Maximum roll rate setpoint
  *
- * @unit deg/s
+ * @unit rad/s
  * @min 0.0
- * @max 180
- * @decimal 1
- * @increment 0.5
+ * @max 3.142
+ * @decimal 3
+ * @increment 0.01
  * @group Hydro Attitude Control
  */
-PARAM_DEFINE_FLOAT(HY_R_RMAX, 70.0f);
+PARAM_DEFINE_FLOAT(HY_R_RMAX, 1.2f);
 
 /**
  * Maximum yaw rate setpoint
  *
- * @unit deg/s
+ * @unit rad/s
  * @min 0.0
- * @max 180
- * @decimal 1
- * @increment 0.5
+ * @max 3.142
+ * @decimal 3
+ * @increment 0.01
  * @group Hydro Attitude Control
  */
-PARAM_DEFINE_FLOAT(HY_Y_RMAX, 50.0f);
+PARAM_DEFINE_FLOAT(HY_Y_RMAX, 1.2f);
 
 /**
- * Maximum Airspeed (CAS)
+ * Maximum manually added yaw rate
  *
- * The maximal airspeed (calibrated airspeed) the user is able to command.
+ * This is the maximum yaw rate setpoint generated from the yaw stick in
+ * attitude-controlled hydro flight modes.
+ *
+ * @unit rad/s
+ * @min 0.0
+ * @decimal 3
+ * @increment 0.01
+ * @group Hydro Attitude Control
+ */
+PARAM_DEFINE_FLOAT(HY_MAN_YR_MAX, 1.2f);
+
+/**
+ * Maximum speed used by coordinated-turn yaw
+ *
+ * Upper bound applied to the measured or fallback speed used in the
+ * coordinated-turn yaw-rate formula.
  *
  * @unit m/s
  * @min 0.5
@@ -129,14 +144,13 @@ PARAM_DEFINE_FLOAT(HY_Y_RMAX, 50.0f);
  * @increment 0.5
  * @group Hydro Attitude Control
  */
-PARAM_DEFINE_FLOAT(HY_AIRSPD_MAX, 20.0f);
+PARAM_DEFINE_FLOAT(HY_AIRSPD_MAX, 5.0f);
 
 /**
- * Stall Airspeed (CAS)
+ * Minimum speed used by coordinated-turn yaw
  *
- * The stall airspeed (calibrated airspeed) of the vehicle.
- * It is used for airspeed sensor failure detection and for the control
- * surface scaling airspeed limits.
+ * Lower bound applied to the speed denominator in the coordinated-turn
+ * yaw-rate formula. It must match the minimum speed at which the model is valid.
  *
  * @unit m/s
  * @min 0.5
@@ -144,63 +158,4 @@ PARAM_DEFINE_FLOAT(HY_AIRSPD_MAX, 20.0f);
  * @increment 0.5
  * @group Hydro Attitude Control
  */
-PARAM_DEFINE_FLOAT(HY_AIRSPD_STALL, 7.0f);
-
-/**
- * Trim (Cruise) Airspeed
- *
- * The trim CAS (calibrated airspeed) of the vehicle. If an airspeed controller is active,
- * this is the default airspeed setpoint that the controller will try to achieve.
- * This value corresponds to the trim airspeed with the default load factor (level flight, default weight).
- *
- * @unit m/s
- * @min 0.5
- * @decimal 1
- * @increment 0.5
- * @group Hydro Attitude Control
- */
-PARAM_DEFINE_FLOAT(HY_AIRSPD_TRIM, 15.0f);
-
-/**
- * Pitch setpoint offset (pitch at level flight)
- *
- * An airframe specific offset of the pitch setpoint in degrees, the value is
- * added to the pitch setpoint and should correspond to the pitch at
- * typical cruise speed of the airframe.
- *
- * @unit deg
- * @min -90.0
- * @max 90.0
- * @decimal 1
- * @increment 0.5
- * @group Hydro Attitude Control
- */
-PARAM_DEFINE_FLOAT(HY_PSP_OFF, 0.0f);
-
-/**
- * Maximum manual pitch angle
- *
- * Applies to both directions in all manual modes with attitude stabilization but without altitude control
- *
- * @unit deg
- * @min 0.0
- * @max 90.0
- * @decimal 1
- * @increment 0.5
- * @group Hydro Attitude Control
- */
-PARAM_DEFINE_FLOAT(HY_MAN_P_MAX, 30.0f);
-
-/**
- * Maximum manual roll angle
- *
- * Applies to both directions in all manual modes with attitude stabilization
- *
- * @unit deg
- * @min 0.0
- * @max 90.0
- * @decimal 1
- * @increment 0.5
- * @group Hydro Attitude Control
- */
-PARAM_DEFINE_FLOAT(HY_MAN_R_MAX, 45.0f);
+PARAM_DEFINE_FLOAT(HY_AIRSPD_STALL, 1.0f);

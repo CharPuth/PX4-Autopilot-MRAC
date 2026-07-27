@@ -84,6 +84,18 @@ FixedwingAttitudeControl::parameters_update()
 	_wheel_ctrl.set_max_rate(radians(_param_fw_w_rmax.get()));
 }
 
+/**
+ * @brief 生成固定翼人工自稳模式的姿态目标。
+ *
+ * 功能：读取人工控制输入并生成 roll/pitch/yaw 姿态目标；FW_TAIL_P_SRC=0 时保持原遥控器
+ * pitch 逻辑，FW_TAIL_P_SRC=1 时使用 QGC 参数 FW_TAIL_P_SP 作为绝对 pitch 目标。
+ * 输入参数：yaw_body 为当前机体 yaw 角，单位 rad，用于保持当前航向目标。
+ * 输出参数：无显式输出；函数更新成员变量 _att_sp，后续由 Run() 统一发布。
+ * 用法：Run() 在允许人工姿态控制的固定翼状态下周期调用。
+ *
+ * @param yaw_body 当前机体 yaw 角，单位 rad。
+ * @return 无。
+ */
 void
 FixedwingAttitudeControl::vehicle_manual_poll(const float yaw_body)
 {
@@ -98,10 +110,19 @@ FixedwingAttitudeControl::vehicle_manual_poll(const float yaw_body)
 
 				_att_sp.roll_body = _manual_control_setpoint.roll * radians(_param_fw_man_r_max.get());
 
-				_att_sp.pitch_body = -_manual_control_setpoint.pitch * radians(_param_fw_man_p_max.get())
-						     + radians(_param_fw_psp_off.get());
-				_att_sp.pitch_body = constrain(_att_sp.pitch_body,
-							       -radians(_param_fw_man_p_max.get()), radians(_param_fw_man_p_max.get()));
+				if (_param_fw_tail_p_src.get() == 1) {
+					// QGC 参数单位为 deg；转换为控制器使用的 rad，并再次限制到参数声明的安全范围。
+					const float tail_pitch_setpoint_deg = PX4_ISFINITE(_param_fw_tail_p_sp.get()) ?
+									      math::constrain(_param_fw_tail_p_sp.get(), -90.f, 90.f) : 0.f;
+					_att_sp.pitch_body = radians(tail_pitch_setpoint_deg);
+
+				} else {
+					// 来源0保持原逻辑：遥控器 pitch 杆量叠加平飞偏置，并受人工最大俯仰角限制。
+					_att_sp.pitch_body = -_manual_control_setpoint.pitch * radians(_param_fw_man_p_max.get())
+							     + radians(_param_fw_psp_off.get());
+					_att_sp.pitch_body = constrain(_att_sp.pitch_body,
+								       -radians(_param_fw_man_p_max.get()), radians(_param_fw_man_p_max.get()));
+				}
 
 				_att_sp.yaw_body = yaw_body; // yaw is not controlled, so set setpoint to current yaw
 				_att_sp.thrust_body[0] = (_manual_control_setpoint.throttle + 1.f) * .5f;

@@ -64,11 +64,11 @@ public:
 	float get_body_rate_setpoint() { return _body_rate_setpoint; }
 
 private:
-	float _tc;
-	float _max_rate_pos;
-	float _max_rate_neg;
-	float _euler_rate_setpoint;
-	float _body_rate_setpoint;
+	float _tc; ///< pitch 姿态误差转换为欧拉角速度的时间常数，单位 s。
+	float _max_rate_pos; ///< pitch 正向机体系目标角速度限值，单位 rad/s。
+	float _max_rate_neg; ///< pitch 负向机体系目标角速度幅值限值，单位 rad/s。
+	float _euler_rate_setpoint{0.f}; ///< 最近一次计算的 pitch 欧拉角速度目标，单位 rad/s。
+	float _body_rate_setpoint{0.f}; ///< 最近一次计算的 pitch 机体系角速度目标，单位 rad/s。
 };
 
 #endif // HYDRO_PITCH_CONTROLLER_H

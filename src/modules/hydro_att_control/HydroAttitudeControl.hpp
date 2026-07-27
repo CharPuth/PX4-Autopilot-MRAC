@@ -39,7 +39,6 @@
 #include "hydro_roll_controller.h"
 #include "hydro_yaw_controller.h"
 
-#include <lib/mathlib/mathlib.h>
 #include <lib/perf/perf_counter.h>
 #include <matrix/math.hpp>
 #include <px4_platform_common/module.h>
@@ -48,6 +47,7 @@
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
 #include <uORB/SubscriptionCallback.hpp>
+#include <uORB/topics/hydro_velocity.h>
 #include <uORB/topics/manual_control_setpoint.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/vehicle_attitude.h>
@@ -121,7 +121,7 @@ private:
 	/**
 	 * @brief 姿态控制主循环。
 	 *
-	 * @usage 由 vehicle_attitude 回调或备用调度触发；根据 MANUAL/STAB/其它模式生成或抑制 hydro_rates_setpoint。
+	 * @usage 由 vehicle_attitude 回调或备用调度触发；STAB 模式下生成 hydro_rates_setpoint。
 	 * @param 无。
 	 * @return 无。
 	 */
@@ -139,38 +139,47 @@ private:
 	uORB::SubscriptionCallbackWorkItem _att_sub{this, ORB_ID(vehicle_attitude)}; ///< 当前机体姿态订阅，更新时触发 Run()。
 	uORB::SubscriptionInterval _parameter_update_sub{ORB_ID(parameter_update), 1_s}; ///< 参数更新订阅，最多 1Hz 检查一次。
 
-	// 来自 HydroPositionControl 的目标姿态与推力（通过 hydro_attitude_setpoint 话题传递）
-	uORB::Subscription _att_sp_sub{ORB_ID(hydro_attitude_setpoint)}; ///< 期望姿态和前馈推力缓存来源。
+	// 来自 HydroPositionControl 的目标姿态。
+	uORB::Subscription _att_sp_sub{ORB_ID(hydro_attitude_setpoint)}; ///< roll/pitch 期望姿态缓存来源。
 
-	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)}; ///< 当前导航模式，用于区分 MANUAL/STAB/其它模式。
-	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)}; ///< 遥控器杆量输入。
+	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)}; ///< 当前导航模式，用于判断 STAB 模式。
+	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)}; ///< yaw 遥控器杆量输入。
+	uORB::Subscription _hydro_velocity_sub{ORB_ID(hydro_velocity)}; ///< 协调转弯使用的机体速度平方输入。
 
 	// 发布给 HydroRateControl 的目标角速率（同样是 hydro_rates_setpoint）
 	uORB::Publication<vehicle_rates_setpoint_s> _rate_sp_pub{ORB_ID(hydro_rates_setpoint)}; ///< 三轴目标角速率输出。
 
-	vehicle_attitude_setpoint_s _att_sp{}; ///< 最新 hydro_attitude_setpoint，含 roll/pitch 角度目标和 thrust_body。
+	vehicle_attitude_setpoint_s _att_sp{}; ///< 最新 hydro_attitude_setpoint，使用 roll/pitch 角度目标。
 	vehicle_rates_setpoint_s _rates_sp{}; ///< 本模块生成的 hydro_rates_setpoint 输出缓存。
 	vehicle_status_s _vehicle_status{}; ///< 当前 vehicle_status 缓存。
-	manual_control_setpoint_s _manual_control_setpoint{}; ///< 当前遥控器输入缓存。
+	manual_control_setpoint_s _manual_control_setpoint{}; ///< 当前 yaw 遥控器输入缓存。
+	hydro_velocity_s _hydro_velocity{}; ///< 最新速度平方及其发布时间，速度单位换算后为 m/s。
 
 	matrix::Dcmf _R{matrix::eye<float, 3>()}; ///< 当前姿态旋转矩阵，用于得到 Euler roll/pitch。
 	perf_counter_t _loop_perf; ///< Run() 周期性能计数器。
-	hrt_abstime _last_run{0}; ///< 上一次控制循环时间戳，单位 us，用于计算 dt。
-	bool _was_in_stab{false}; ///< 上一轮是否处于 STAB，用于检测刚切入自稳模式并清积分。
+	hrt_abstime _last_run{0}; ///< 上一次姿态样本或备用调度时间戳，单位 us。
 
 	DEFINE_PARAMETERS(
+		// coordinated-turn airspeed estimate
+		(ParamFloat<px4::params::HY_AIRSPD_MAX>) _param_hy_airspd_max, ///< 最大空速，单位 m/s。
+		(ParamFloat<px4::params::HY_AIRSPD_STALL>) _param_hy_airspd_stall, ///< 失速空速，单位 m/s。
+
 		// attitude controller time constants and max rates
 		(ParamFloat<px4::params::HY_R_TC>) _param_hy_r_tc, ///< roll 姿态 P 控制时间常数，单位 s。
-		(ParamFloat<px4::params::HY_R_RMAX>) _param_hy_r_rmax, ///< roll 最大目标角速率，参数单位 deg/s，内部转换为 rad/s。
+		(ParamFloat<px4::params::HY_R_RMAX>)
+		_param_hy_r_rmax, ///< roll 最大目标角速率，单位 rad/s。
 
 		(ParamFloat<px4::params::HY_P_TC>) _param_hy_p_tc, ///< pitch 姿态 P 控制时间常数，单位 s。
-		(ParamFloat<px4::params::HY_P_RMAX_POS>) _param_hy_p_rmax_pos, ///< pitch 正向最大目标角速率，参数单位 deg/s。
-		(ParamFloat<px4::params::HY_P_RMAX_NEG>) _param_hy_p_rmax_neg, ///< pitch 反向最大目标角速率幅值，参数单位 deg/s。
+		(ParamFloat<px4::params::HY_P_RMAX_POS>)
+		_param_hy_p_rmax_pos, ///< pitch 正向最大目标角速率，单位 rad/s。
+		(ParamFloat<px4::params::HY_P_RMAX_NEG>)
+		_param_hy_p_rmax_neg, ///< pitch 反向最大目标角速率幅值，单位 rad/s。
 
-		(ParamFloat<px4::params::HY_Y_RMAX>) _param_hy_y_rmax ///< yaw 最大目标角速率，参数单位 deg/s。
+		(ParamFloat<px4::params::HY_Y_RMAX>) _param_hy_y_rmax, ///< yaw 最大目标角速率，单位 rad/s。
+		(ParamFloat<px4::params::HY_MAN_YR_MAX>) _param_man_yr_max ///< yaw 杆量最大目标角速率，单位 rad/s。
 	)
 
 	RollController _roll_ctrl; ///< roll 角度到 roll 角速率的姿态控制器。
 	PitchController _pitch_ctrl; ///< pitch 角度到 pitch 角速率的姿态控制器。
-	YawController _yaw_ctrl; ///< yaw 相关控制器；当前仅保留参数更新接口，不在 STAB 中控制 yaw 角度。
+	YawController _yaw_ctrl; ///< 根据 roll/pitch 姿态和估计空速计算协调转弯 yaw 角速率。
 };

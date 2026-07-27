@@ -70,7 +70,7 @@
 当前 `HydroRateControl.cpp` 使用的参数分为四组：
 
 - `HY_PR_* / HY_RR_* / HY_YR_*`：三轴角速度 PID 参数，来自 PX4 参数系统，用于 `_rate_control.setPidGains()` 和积分限幅。
-- `HY_RT_TX_MIN/MAX / HY_RT_TY_MIN/MAX / HY_RT_TZ_MIN/MAX`：三轴物理力矩输出限幅，单位 N*m，用于限制发布到 `hydro_torque_setpoint` 的值。
+- `HY_RT_TX_LIM / HY_RT_TY_LIM / HY_RT_TZ_LIM`：三轴对称物理力矩绝对限值，单位 N*m，对应输出范围分别为 `[-LIM, +LIM]`。
 - `HY_RT_FX_MIN/MAX / HY_RT_FY_MIN/MAX / HY_RT_FZ_MIN/MAX`：三轴物理推力输出限幅，单位 N，用于限制从 `hydro_rates_setpoint.thrust_body` 透传到 `hydro_thrust_setpoint` 的值。
 - `HY_BAT_SCALE_EN`：电池补偿开关，启用后使用 `battery_status.scale` 只缩放推力，不缩放力矩。
 

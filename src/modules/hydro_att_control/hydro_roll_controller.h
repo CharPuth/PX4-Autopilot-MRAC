@@ -63,10 +63,10 @@ public:
 	float get_body_rate_setpoint() { return _body_rate_setpoint; }
 
 private:
-	float _tc;
-	float _max_rate;
-	float _euler_rate_setpoint;
-	float _body_rate_setpoint;
+	float _tc; ///< roll 姿态误差转换为欧拉角速度的时间常数，单位 s。
+	float _max_rate; ///< roll 机体系目标角速度绝对限值，单位 rad/s。
+	float _euler_rate_setpoint{0.f}; ///< 最近一次计算的 roll 欧拉角速度目标，单位 rad/s。
+	float _body_rate_setpoint{0.f}; ///< 最近一次计算的 roll 机体系角速度目标，单位 rad/s。
 };
 
 #endif // HYDRO_ROLL_CONTROLLER_H

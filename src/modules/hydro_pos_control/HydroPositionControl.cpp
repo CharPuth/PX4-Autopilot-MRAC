@@ -39,16 +39,26 @@
 
 using math::radians;
 
+static constexpr uint32_t CONTROL_RUN_INTERVAL_US{10000}; // hydro_pos_control 固定运行周期，100 Hz。
+static constexpr hrt_abstime RESIDUAL_TIMEOUT_US{100000}; // allocator residual 最大有效年龄，100 ms。
+static constexpr float MOCAP_UPDATE_TIMEOUT_S{0.5f}; // vehicle_mocap_odometry 最大允许断更时间，单位 s。
+static constexpr hrt_abstime DEBUG_ARRAY_INTERVAL_US{500000}; // debug_array发布间隔，2Hz
+static constexpr int32_t DEBUG_ARRAY_TYPE_VELOCITY{0}; // debug_array 类型：速度估计对比。
+static constexpr int32_t DEBUG_ARRAY_TYPE_CONTROL{1}; // debug_array 类型：控制状态和力输出。
+static constexpr int32_t DEBUG_ARRAY_TYPE_RESIDUAL{2}; // debug_array 类型：分配残差输入和处理结果。
+static constexpr int32_t CONTROL_METHOD_PID{0}; // HY_CTRL_METHOD=0：STAB 使用 SimplePID。
+static constexpr int32_t CONTROL_METHOD_MRAC{1}; // HY_CTRL_METHOD=1：STAB 使用 MRAC。
+
 /**
  * @brief 构造 hydro_pos_control 模块实例。
  *
- * @param 无显式参数；通过 PX4 ModuleParams 和 WorkItem 基类完成参数和工作队列初始化。
+ * @param 无显式参数；通过 PX4 ModuleParams 和 ScheduledWorkItem 基类完成参数和工作队列初始化。
  *
  * @usage 仅由 `task_spawn()` 创建模块对象时调用；工作队列使用 nav_and_controllers。
  */
 HydroPositionControl::HydroPositionControl() :
 	ModuleParams(nullptr),
-	WorkItem(MODULE_NAME, px4::wq_configurations::nav_and_controllers),
+	ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::nav_and_controllers),
 	_loop_perf(perf_alloc(PC_ELAPSED, MODULE_NAME ": cycle"))
 {
 }
@@ -66,20 +76,21 @@ HydroPositionControl::~HydroPositionControl()
 }
 
 /**
- * @brief 初始化模块订阅和调度触发源。
+ * @brief 初始化模块订阅和固定周期调度。
  *
  * @param 无。
- * @return true 表示 manual_control_setpoint 回调注册成功；false 表示模块不能启动。
+ * @return true 表示模块已进入周期调度。
  *
- * @usage `task_spawn()` 创建对象后立即调用；成功后由遥控器输入更新触发 Run()。
+ * @usage `task_spawn()` 创建对象后立即调用；成功后由 WorkQueue 按固定周期触发 Run()。
  */
 bool HydroPositionControl::init()
 {
-	// 通过订阅回调保持模块被调度运行
-	if (!_manual_control_setpoint_sub.registerCallback()) {
-		PX4_ERR("callback registration failed");
-		return false;
-	}
+	updateParams();
+	_update_cached_params_from_param_system();
+
+	// 初始化动捕 watchdog。若启动后一直没有 vehicle_mocap_odometry 更新，周期 Run() 会在超时后保持安全输出。
+	DEV_TIMER_StartTimer(&_mocap_update_timer, MOCAP_UPDATE_TIMEOUT_S);
+	ScheduleOnInterval(CONTROL_RUN_INTERVAL_US);
 
 	return true;
 }
@@ -104,11 +115,96 @@ static float constrain_finite(float v, float min_v, float max_v)
 }
 
 /**
+ * @brief 设置 debug_array 名称并补零。
+ *
+ * @param msg 输出参数，要发布的 debug_array 消息。
+ * @param name 输入参数，目标名称字符串，长度超过 uORB 字段时截断。
+ *
+ * @usage 发布速度调试数组前调用，避免手写 name 字节导致未补零或越界。
+ */
+static void set_debug_array_name(debug_array_s &msg, const char *name)
+{
+	uint8_t i = 0;
+
+	for (; i < sizeof(msg.name) && name[i] != '\0'; i++) {
+		msg.name[i] = name[i];
+	}
+
+	for (; i < sizeof(msg.name); i++) {
+		msg.name[i] = '\0';
+	}
+}
+
+/**
+ * @brief 功能：对分配器发布的原始 Fx/Fz 残差做 PCH 使用前处理。
+ *
+ * @param residual 输入参数，原始分配残差，符号为 command - actual。
+ * @param target   输入参数，分配器期望力，用于判断残差的盈亏。
+ * @param deadzone 输入参数，小残差死区；死区内输出 0，死区外扣除死区宽度。
+ * @param residual_max 输入参数，残差绝对值限幅；小于等于 0 时不做限幅。
+ * @return 处理后的残差，用于 MRAC 的 PCH 输入。
+ *
+ * @usage Run() 中分别处理 Fx/Fz 残差；本函数只做有限性检查、死区、限幅，不做滤波。
+ */
+float HydroPositionControl::process_allocation_residual(float residual, float target, float deadzone,
+		float residual_max)
+{
+	if (!PX4_ISFINITE(residual) || !PX4_ISFINITE(target)) {
+		return 0.f;
+	}
+
+	// residual = target - actual
+	//
+	// 判断“是否在目标方向上力不足”：
+	//
+	// target > 0 时：
+	//   residual > 0 表示 actual < target，力不足。
+	//
+	// target < 0 时：
+	//   residual < 0 表示 actual 比 target 更接近 0，负向力不足。
+	//
+	// 统一判断条件：
+	//   target * residual > 0  表示力不足。
+	if (fabsf(target) < 1e-6f) {
+		// target接近0,默认实际力是过盈的，因此残差为0.
+		return 0.f;
+
+	}
+
+	if (target * residual <= 0.f) {
+		return 0.f;
+	}
+
+	const float dz = math::max(deadzone, 0.f);
+	const float abs_residual = fabsf(residual);
+	const float sign = (residual > 0.f) ? 1.f : ((residual < 0.f) ? -1.f : 0.f);
+	const float gated = (abs_residual <= dz) ? 0.f : sign * (abs_residual - dz);
+	//限幅：残差太大时，不让它直接全部进入 MRAC
+	const float limited = (residual_max > 0.f) ? math::constrain(gated, -residual_max, residual_max) : gated;
+
+	return limited;
+}
+
+/**
+ * @brief 重置位置控制模块的 PID 状态，并延迟重置需要当前测量的 MRAC。
+ *
+ * @param 无。
+ * @return 无。
+ * @usage 离开 STAB、控制状态无效、动捕超时或 HY_CTRL_METHOD 切换时调用。
+ */
+void HydroPositionControl::reset_controllers()
+{
+	_depth_position_pid.reset();
+	_depth_velocity_pid.reset();
+	_speed_pid.reset();
+}
+
+/**
  * @brief 从 PX4 参数系统读取并缓存 hydro_pos_control 所需参数。
  *
  * @param 无；参数通过 DEFINE_PARAMETERS 生成的成员对象读取。
  *
- * @usage 参数更新消息到来或首次运行缓存未初始化时调用。MRAC 参数、限幅、速度估计参数都在这里同步。
+ * @usage 参数更新消息到来或首次运行缓存未初始化时调用。PID/MRAC、限幅和速度估计参数都在这里同步。
  */
 void HydroPositionControl::_update_cached_params_from_param_system()
 {
@@ -116,12 +212,11 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 	//
 	// 目的：
 	// - Run() 内部不直接堆叠大量 param.get()，保证主控制逻辑更清晰；
-	// - MRAC 算法库不直接读参数：由模块层负责读取、缓存、并在调用 update() 时传入与限幅。
+	// - 控制器算法库不直接读 PX4 参数：由模块层缓存并在 update() 时传入。
 	//
 	// 注意：这里更新的是“缓存”，并不做行为控制；控制逻辑仍在 Run() 里统一发布期望力和期望角度。
-	_mav_params.m = _param_hy_mass.get();
-	_mav_params.G_bar = _param_hy_g_bar.get();
-	_mav_params.T_max = _param_hy_t_max.get();
+	_m = _param_hy_mass.get();
+	_G_bar = _param_hy_g_bar.get();
 
 	_depth_adp_params.omega = _param_hy_d_omega.get();
 	_depth_adp_params.zeta = _param_hy_d_zeta.get();
@@ -133,11 +228,8 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 	_depth_adp_params.h_err_deadzone = 0.01f;
 	_depth_adp_params.h_residual_deadzone = 0.0f;
 	_depth_adp_params.h_residual_max = 20.0f;
-	_depth_adp_params.h_PCH_gain = 1.0f;
-	_depth_adp_params.h_pch_error_deadzone = 0.02f;
 	_depth_adp_params.h_large_residual_threshold = 5.0f;
 	_depth_adp_params.h_adaptive_enable = 1.0f;
-	_depth_adp_params.h_reset_on_ref_change = 0.0f;
 	_depth_adp_params.freeze_adaptation_on_large_residual = 1.0f;
 	_depth_adp_params.Gamma_diag(0) = _param_hy_d_g0.get();
 	_depth_adp_params.Gamma_diag(1) = _param_hy_d_g1.get();
@@ -155,11 +247,8 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 	_speed_adp_params.v_err_deadzone = 0.01f;
 	_speed_adp_params.v_residual_deadzone = 0.0f;
 	_speed_adp_params.v_residual_max = 20.0f;
-	_speed_adp_params.v_PCH_gain = 1.0f;
-	_speed_adp_params.v_pch_error_deadzone = 0.02f;
 	_speed_adp_params.v_large_residual_threshold = 5.0f;
 	_speed_adp_params.v_adaptive_enable = 1.0f;
-	_speed_adp_params.v_reset_on_ref_change = 0.0f;
 	_speed_adp_params.freeze_adaptation_on_large_residual = 1.0f;
 	_speed_adp_params.Gamma_diag(0) = _param_hy_v_g0.get();
 	_speed_adp_params.Gamma_diag(1) = _param_hy_v_g1.get();
@@ -170,14 +259,51 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 
 	_fz_min = _param_hy_fz_min.get();
 	_fz_max = _param_hy_fz_max.get();
-	_fx_min = _param_hy_fx_min.get();
-	_fx_max = _param_hy_fx_max.get();
-	_pos_jump_gate = math::max(_param_hy_pos_jmp_gate.get(), 0.01f);
-	_velocity_calc_params.method = (_param_hy_vel_method.get() == 1) ? VelocityCalc::Method::Kalman :
-				       VelocityCalc::Method::SlidingWindow; // QGC 速度算法选择：0=滑窗，1=Kalman
-	_velocity_calc_params.sliding_window = static_cast<uint8_t>(math::constrain(_param_hy_vel_win.get(), int32_t{2},
-					       int32_t{100})); // 滑窗样本数，限制在 VelocityCalc 支持范围
-	_velocity_calc_params.outlier_min_gate = _pos_jump_gate; // 滑窗跳点剔除最小门限，单位 m
+	_min_thrust = _param_hy_min_thrust.get();
+	_max_thrust = _param_hy_max_thrust.get();
+
+	// PID 增益只读取 QGC 参数，不再由 MRAC 的质量、自然频率、阻尼比或 lambda 推导。
+	_speed_pid_params.kp = _param_hy_v_pid_p.get();
+	_speed_pid_params.ki = _param_hy_v_pid_i.get();
+	_speed_pid_params.kd = _param_hy_v_pid_d.get();
+	_speed_pid_params.kff = _param_hy_v_pid_ff.get();
+	_speed_pid_params.min_output = _min_thrust;
+	_speed_pid_params.max_output = _max_thrust;
+	_speed_pid_params.integral_limit = _param_hy_v_pid_imax.get();
+	_speed_pid_params.deadband = _param_hy_v_pid_db.get();
+
+	// 深度串级外环：输出为向下为正的垂向速度目标，而不是直接输出 Fz。
+	_depth_position_pid_params.kp = _param_hy_dp_pid_p.get();
+	_depth_position_pid_params.ki = _param_hy_dp_pid_i.get();
+	_depth_position_pid_params.kd = _param_hy_dp_pid_d.get();
+	// 当前只有恒定深度目标，没有独立的目标深度变化率，因此外环不使用前馈项。
+	_depth_position_pid_params.kff = 0.f;
+	// HY_DP_VEL_MAX 表示速度目标绝对值，外环输出按正负对称限幅。
+	_depth_position_pid_params.min_output = -_param_hy_dp_vel_lim.get();
+	_depth_position_pid_params.max_output = _param_hy_dp_vel_lim.get();
+	_depth_position_pid_params.integral_limit = _param_hy_dp_pid_imax.get();
+	_depth_position_pid_params.deadband = _param_hy_dp_pid_db.get();
+
+	_depth_velocity_pid_params.kp = _param_hy_dv_pid_p.get();
+	_depth_velocity_pid_params.ki = _param_hy_dv_pid_i.get();
+	_depth_velocity_pid_params.kd = _param_hy_dv_pid_d.get();
+	_depth_velocity_pid_params.kff = _param_hy_dv_pid_ff.get();
+
+	_depth_velocity_pid_params.min_output = _fz_min;
+	_depth_velocity_pid_params.max_output = _fz_max;
+	_depth_velocity_pid_params.integral_limit = _param_hy_dv_pid_imax.get();
+	_depth_velocity_pid_params.deadband = _param_hy_dv_pid_db.get();
+
+	_control_method = math::constrain(_param_hy_ctrl_method.get(), CONTROL_METHOD_PID,
+					  CONTROL_METHOD_MRAC);
+
+	_velocity_method = (_param_hy_vel_method.get() == 1) ? VelocityCalc::Method::Kalman :
+			   VelocityCalc::Method::SlidingWindow; // QGC 速度算法选择：0=滑窗，1=Kalman
+
+	// 滑窗样本数，限制在 VelocityCalc 支持范围
+	_velocity_calc_params.sliding_window = static_cast<uint8_t>(math::constrain(_param_hy_vel_win.get(), int32_t{2}, int32_t{100}));
+	// 滑窗跳点剔除最小门限，单位 m
+	_velocity_calc_params.outlier_min_gate = math::max(_param_hy_pos_jmp_gate.get(), 0.01f);
 	_velocity_calc_params.kalman.sigma_acc = _param_hy_kf_sig_acc.get(); // Kalman 加速度噪声，单位 m/s^2
 	_velocity_calc_params.kalman.sigma_acc_bias_rw = _param_hy_kf_sig_bias.get(); // Kalman 加速度零偏随机游走
 	_velocity_calc_params.kalman.sigma_lever_rw =
@@ -194,362 +320,455 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 
 	// 遥控杆到期望姿态角的映射幅值，参数单位为 deg，内部使用 rad。
 	_manual_pitch_max = radians(_param_hy_pos_p_max.get());
+	// HY_PSP_OFF 由 QGC 以 deg 配置；非法值回落为 0，内部统一缓存为 rad。
+	_pitch_setpoint_offset = PX4_ISFINITE(_param_hy_psp_off.get()) ? radians(_param_hy_psp_off.get()) : 0.f;
 	_manual_roll_max = radians(_param_hy_pos_r_max.get());
+	_manual_thrust_fx_thr = math::constrain(_param_hy_man_fx_thr.get(), 0.f, 1.f);
+	_manual_thrust_fz_thr = math::constrain(_param_hy_man_fz_thr.get(), 0.f, 1.f);
 
-	// residual model + residual estimator tuning defaults
-	_mav_residual_model_params.rho = 1000.f;
-	_mav_residual_model_params.wing_kl = 5.f;
-	_mav_residual_model_params.rt_max_thrust = 30.f;
-	_mav_residual_model_params.th_max_gain = 2.f;
-	_mav_residual_model_params.x1 = 0.0f;
-	_mav_residual_model_params.z1 = 0.0f;
-
-	_allocation_residual_params.residual_deadzone_fx = 0.0f;
-	_allocation_residual_params.residual_deadzone_fz = 0.0f;
-	_allocation_residual_params.residual_max_fx = 20.0f;
-	_allocation_residual_params.residual_max_fz = 20.0f;
-	_allocation_residual_params.residual_filter_tau = 0.0f;
-	_allocation_residual_params.residual_filter_enable = false;
-	_allocation_residual_params.pch_gain_fx = 1.0f;
-	_allocation_residual_params.pch_gain_fz = 1.0f;
-	_allocation_residual_params.residual_feedback_enable = true;
-}
-
-/**
- * @brief 确保参数缓存至少初始化过一次。
- *
- * @param 无。
- *
- * @usage Run() 每次循环都会调用；如果上电后还没有收到 parameter_update，该函数会主动加载一次参数。
- */
-void HydroPositionControl::_ensure_cached_params_initialized()
-{
-	// 上电后如果没有触发 parameter_update，这些缓存可能仍是默认值。
-	// 这里用一个简单的判据（m 未初始化/不合理）来做一次兜底初始化。
-	if (PX4_ISFINITE(_mav_params.m) && (_mav_params.m > 0.f)) {
-		return;
-	}
-
-	_update_cached_params_from_param_system();
-
-	// 额外保证 m 为合理值，避免 MRAC 内部出现除零/发散
-	_mav_params.m = math::max(_mav_params.m, 0.1f);
-}
-
-/**
- * @brief 重置深度/速度自适应控制器内部状态。
- *
- * @param 无。
- *
- * @usage 每次进入自稳模式时调用；MRAC 会在下一次 update() 根据当前测量重新初始化自适应参数。
- */
-void HydroPositionControl::_reset_adaptive_controllers()
-{
-	_depth_mrac = DepthMRAC{};
-	_speed_mrac = SpeedMRAC{};
-	_allocation_residual = AllocationResidual{};
-
-	_last_fx_sp = 0.f;
-	_last_fz_sp = 0.f;
-	_delta_fx_pch = 0.f;
-	_delta_fz_pch = 0.f;
+	// QGC debug_array类型选择：0=velocity，1=control，2=residual。
+	_debug_array_type = math::constrain(_param_hy_dbg_type.get(), DEBUG_ARRAY_TYPE_VELOCITY, DEBUG_ARRAY_TYPE_RESIDUAL);
 }
 
 /**
  * @brief hydro_pos_control 主循环。
  *
- * @param 无；由 PX4 WorkQueue 在 manual_control_setpoint 更新回调中调度。
+ * @param 无；由 PX4 WorkQueue 按 CONTROL_RUN_INTERVAL_US 固定周期调度。
  *
  * @usage 该函数完成传感器/参数更新、动捕位置到速度估计，以及期望角度/期望力输出发布。
  */
 void HydroPositionControl::Run()
 {
-	if (should_exit()) {   // 检查是否要退出。如果系统要求这个模块停止工作，
-		_manual_control_setpoint_sub.unregisterCallback(); // 就把回调取消，
+	if (should_exit()) {     // 检查是否要退出。如果系统要求这个模块停止工作，
+		ScheduleClear(); // 停止周期调度，
 		exit_and_cleanup();                   // 然后收尾退出。
 		return;
 	}
 
 	perf_begin(_loop_perf);   // 开始给这次循环计时。
 
-	if (!_manual_control_setpoint_sub.update(&_manual_control_setpoint)) {
+	// 本次控制循环时间戳（us）。用于 uORB 消息的 timestamp/timestamp_sample。
+	const hrt_abstime now = hrt_absolute_time();
+	hrt_abstime imu_sample_ts = now; // IMU 预测输入采样时间戳，默认当前时间兜底
+	hrt_abstime mocap_sample_ts = now; // 动捕采样时间戳，收到新 vehicle_mocap_odometry 后覆盖。
+
+	// 参数更新
+	parameter_update_s param_update;
+
+	if (_parameter_update_sub.update(&param_update)) {
+		updateParams();   // 把 PX4 参数系统中的最新值同步到这些 _param_hy_xxx 对象中。
+		_update_cached_params_from_param_system();
+	}
+
+	// battery_status.scale 是电压下降补偿比例。只缓存有限且为正的比例，并仅用于最终期望力发布。
+	battery_status_s battery_status{};
+
+	if (_battery_status_sub.update(&battery_status)) {
+		if (_param_hy_bat_scale_en.get() && PX4_ISFINITE(battery_status.scale) && battery_status.scale > 0.f) {
+			_battery_scale = battery_status.scale;
+
+		} else {
+			_battery_scale = 1.f;
+		}
+
+	} else if (!_param_hy_bat_scale_en.get()) {
+		// 参数关闭后立即恢复不缩放，不依赖下一帧 battery_status 到来。
+		_battery_scale = 1.f;
+	}
+
+	const bool is_mocap_updated = _mocap_odometry_sub.update(&_mocap_odometry); // 本次循环是否有新的动捕数据
+	const bool is_imu_updated = _vehicle_acceleration_sub.update(
+					    &_vehicle_acceleration);// 本轮是否有新IMU加速度样本
+	const bool has_imu_accel = is_imu_updated
+				   && PX4_ISFINITE(_vehicle_acceleration.xyz[0]) // IMU 加速度是否更新且有效
+				   && PX4_ISFINITE(_vehicle_acceleration.xyz[1])
+				   && PX4_ISFINITE(_vehicle_acceleration.xyz[2]);
+	const bool has_new_mocap_position = is_mocap_updated
+					    && PX4_ISFINITE(_mocap_odometry.position[0]) // 动捕数据是否更新且有效
+					    && PX4_ISFINITE(_mocap_odometry.position[1])
+					    && PX4_ISFINITE(_mocap_odometry.position[2]);
+
+	_vehicle_attitude_sub.update(&_vehicle_attitude); // 姿态缓存刷新；预测时使用当前有效姿态。
+	const bool has_vehicle_attitude = PX4_ISFINITE(_vehicle_attitude.q[0]) // 姿态四元数是否有效且不是全零
+					  && PX4_ISFINITE(_vehicle_attitude.q[1])
+					  && PX4_ISFINITE(_vehicle_attitude.q[2])
+					  && PX4_ISFINITE(_vehicle_attitude.q[3])
+					  && (fabsf(_vehicle_attitude.q[0]) + fabsf(_vehicle_attitude.q[1]) + fabsf(_vehicle_attitude.q[2])
+					      + fabsf(_vehicle_attitude.q[3]) > 0.5f);
+	// 当前机体 yaw 角，单位 rad
+	const float current_yaw = has_vehicle_attitude ? matrix::Eulerf(matrix::Quatf(_vehicle_attitude.q)).psi() : NAN;
+
+	imu_sample_ts = (_vehicle_acceleration.timestamp_sample != 0) ? _vehicle_acceleration.timestamp_sample :
+			_vehicle_acceleration.timestamp;
+
+	if (has_new_mocap_position) {  // 一旦有有效的动捕数据就刷新计时器
+		DEV_TIMER_StartTimer(&_mocap_update_timer, MOCAP_UPDATE_TIMEOUT_S);
+		mocap_sample_ts = (_mocap_odometry.timestamp_sample != 0) ? _mocap_odometry.timestamp_sample :
+				  _mocap_odometry.timestamp;
+	}
+
+	_manual_control_setpoint_sub.update(&_manual_control_setpoint); // 接收遥控器数据
+	// manual_control 在 RC 样本超时后会发布 valid=false。
+	const bool is_rc_connected = _manual_control_setpoint.valid ;
+
+	const float alternative_speed = PX4_ISFINITE(_param_hy_alt_speed.get()) ? _param_hy_alt_speed.get() : 0.f;
+
+	if (DEV_TIMER_TimeOut(&_mocap_update_timer)) {
+
+		// 动捕数据断连，标记控制器需要重置
+		_is_mrac_need_reset = true;
+		_is_pid_need_reset = true;
+
+		vehicle_thrust_setpoint_s thrust_sp{};
+		// 这条 uORB 消息在本节点发布/入队的时间戳
+		thrust_sp.timestamp = now;
+		// 这条消息内容所基于的原始样本采集时间，通常来自传感器数据的时间标记
+		thrust_sp.timestamp_sample = (mocap_sample_ts != 0) ? mocap_sample_ts : now;
+		// hydro_thrust_setpoint 复用 vehicle_thrust_setpoint_s 结构体，但 xyz 单位是 N。
+		// 因为没有动捕数据，用遥控器直接决定期望力。
+		// 曹越代码中期望力范围限制在非负数。我想了想，他是对的。油门摇杆一般就是放在最下面，如果映射为-1的话，相当于在一般状态下就希望有个反向推力，不太妥当。
+		const float manual_fx = is_rc_connected && PX4_ISFINITE(_manual_control_setpoint.throttle) ?
+					(_manual_control_setpoint.throttle + 1.f) *
+					.5f * _manual_thrust_fx_thr : 0.f; // 油门杆 [-1,1] 转成 [0,thr] 的手动 Fx 指令。
+		const float manual_fz = is_rc_connected && PX4_ISFINITE(_manual_control_setpoint.pitch) ?
+					-_manual_control_setpoint.pitch *
+					_manual_thrust_fz_thr : 0.f; // 油门杆 [-1,1] 转成 [-thr,thr] 的手动 Fz 指令。
+		// 与原 Rate 层用法一致：电池比例只缩放最终物理期望力，不改变控制器或遥控器内部状态。
+		thrust_sp.xyz[0] = manual_fx * 2.f * _max_thrust * _battery_scale;
+		thrust_sp.xyz[1] = 0.f;
+		thrust_sp.xyz[2] = manual_fz * _max_thrust * _battery_scale;   // 水翼舵机最多就在45度
+		_hydro_thrust_sp_pub.publish(thrust_sp);
+
+		vehicle_attitude_setpoint_s att_sp{};  // 正常发布
+		att_sp.timestamp = now;
+		att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max, -_manual_roll_max,
+						    _manual_roll_max);
+		// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
+		att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max + _pitch_setpoint_offset,
+						     -_manual_pitch_max, _manual_pitch_max);
+		// yaw 目标保持为当前机体 yaw 角。
+		att_sp.yaw_body = current_yaw;
+		_attitude_sp_pub.publish(att_sp);
+
+		// 动捕超时时速度估计不再可信，主动发布人工备用速度，防止分配器继续使用旧速度缓存。
+		hydro_velocity_s hydro_velocity_msg{};
+		hydro_velocity_msg.timestamp = now;
+		hydro_velocity_msg.speed_squared = alternative_speed * alternative_speed;
+		_hydro_velocity_pub.publish(hydro_velocity_msg);
+
+		/* debug_array 发布 */
+		if (now - _last_velocity_debug_pub >= DEBUG_ARRAY_INTERVAL_US) {  // 决定了发送频率
+			_last_velocity_debug_pub = now;
+
+			debug_array_s debug_msg{};
+			debug_msg.timestamp = now;
+			debug_msg.id = 6;  // 这个数字是随便取的。
+			set_debug_array_name(debug_msg, "offline");
+
+			debug_msg.data[0] = thrust_sp.xyz[0];
+			debug_msg.data[1] = thrust_sp.xyz[2];
+			debug_msg.data[2] = att_sp.roll_body;
+			debug_msg.data[3] = att_sp.pitch_body;
+
+			_velocity_debug_array_pub.publish(debug_msg);
+		}
+
+		// 动捕超时时无论本周期是否到达 debug_array 发布间隔，都必须结束本次控制循环。
 		perf_end(_loop_perf);
 		return;
 	}
 
-	// 本次控制循环时间戳（us）。用于 uORB 消息的 timestamp/timestamp_sample。
-	const hrt_abstime now = hrt_absolute_time();
+	_vehicle_status_sub.update(&_vehicle_status);  // 订阅vehicle_status话题
+	const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);   // 自稳模式
+	const bool in_manual = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);   // 手动模式
 
-	_vehicle_status_sub.update(&_vehicle_status);
-	const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
+	matrix::Vector3f sliding_world{NAN, NAN, NAN}; // 滑窗世界系速度，单位 m/s
+	matrix::Vector3f kalman_world{NAN, NAN, NAN};  // Kalman世界系速度，单位 m/s
+	matrix::Vector3f sliding_body(NAN, NAN, NAN); // 滑窗 body FRD 速度，单位 m/s
+	matrix::Vector3f kalman_body(NAN, NAN, NAN);  // Kalman body FRD 速度，单位 m/s
+	bool sliding_ready{false}; // 本轮滑窗速度是否有效，供控制选择和 debug_array 使用
+	bool kalman_ready{false};  // 本轮 Kalman 速度是否有效，供控制选择和 debug_array 使用
 
-	if (!in_stab) {
-		_last_fx_sp = 0.0f;
-		_last_fz_sp = 0.0f;
-	}
+	// 滑窗算法调试实例参数
+	VelocityCalc::Params sliding_params = _velocity_calc_params;
+	sliding_params.method = VelocityCalc::Method::SlidingWindow;
 
-	// 参数更新
-	if (_parameter_update_sub.updated()) {
-		parameter_update_s param_update{};
-		_parameter_update_sub.copy(&param_update);
-		updateParams();
-		_update_cached_params_from_param_system();
-	}
+	// Kalman 算法调试实例参数
+	VelocityCalc::Params kalman_params = _velocity_calc_params;
+	kalman_params.method = VelocityCalc::Method::Kalman;
 
-	_ensure_cached_params_initialized();
+	const matrix::Vector3f accel_body(_vehicle_acceleration.xyz[0], _vehicle_acceleration.xyz[1],
+					  _vehicle_acceleration.xyz[2]); // body FRD 加速度测量，单位 m/s^2，包含重力
 
-	// 速度和深度控制器仍然只在 vehicle_mocap_odometry 更新时运行。
-	if (_mocap_odometry_sub.update(&_mocap_odometry)) {
-		if (in_stab && !_was_in_stab) {
-			_reset_adaptive_controllers();
+	if (has_vehicle_attitude) {
+		const matrix::Quatf q_nb(_vehicle_attitude.q); // body 到世界系的姿态四元数
+		const matrix::Dcmf R_nb{matrix::Quatf(_vehicle_attitude.q)}; // body 到世界系旋转矩阵
+
+		if (has_imu_accel) {
+			// IMU 有新数据时先做状态预测（高频）。
+			(void)_velocity_calc_kalman.predict(imu_sample_ts, accel_body, q_nb, kalman_params);
 		}
 
-		// dt (s)
-		float dt = 0.f;
-		static constexpr float DT_MIN = 0.01f;
-		static constexpr float DT_MAX = 0.05f;
+		if (has_new_mocap_position) {
 
-		// 优先使用动捕里程计的采样时间戳计算控制周期。
-		const hrt_abstime ts = (_mocap_odometry.timestamp_sample != 0) ? _mocap_odometry.timestamp_sample :
-				       ((_mocap_odometry.timestamp != 0) ? _mocap_odometry.timestamp : now); // 动捕采样时间戳，单位 us
-
-		if ((_last_ctrl_ts != 0) && (ts > _last_ctrl_ts)) {
-			dt = math::constrain((ts - _last_ctrl_ts) * 1e-6f, DT_MIN, DT_MAX);
-			_last_ctrl_ts = ts;
-
-		} else {
-			dt = math::constrain((now - _last_ctrl_ts) * 1e-6f, DT_MIN, DT_MAX);
-			_last_ctrl_ts = now;
+			const matrix::Vector3f mocap_position(_mocap_odometry.position[0], _mocap_odometry.position[1],
+							      _mocap_odometry.position[2]); // 世界系位置测量，单位 m
+			// 动捕有新数据时做测量修正（低频）。
+			(void)_velocity_calc_kalman.correct(mocap_sample_ts, mocap_position, has_vehicle_attitude ? &q_nb : nullptr,
+							    kalman_params);
+			kalman_ready = _velocity_calc_kalman.kalmanInitialized();
+			kalman_world = kalman_ready ? _velocity_calc_kalman.velocity() :  matrix::Vector3f(NAN, NAN, NAN);
+			kalman_body = kalman_ready ? R_nb.transpose() * kalman_world :  matrix::Vector3f(NAN, NAN, NAN);
 		}
+	}
 
+	if (has_new_mocap_position) {
+
+		const matrix::Vector3f mocap_position(_mocap_odometry.position[0], _mocap_odometry.position[1],
+						      _mocap_odometry.position[2]); // 世界系位置测量，单位 m
 
 		// =====================
 		// 动捕位置 -> 微分速度：u,w (body FRD) 与 hdot
 		// =====================
-		_vehicle_attitude_sub.update(&_vehicle_attitude);
-		_vehicle_acceleration_sub.update(&_vehicle_acceleration);
-		_vehicle_angular_velocity_sub.update(&_vehicle_angular_velocity);
+		// 滑窗速度是否有效。把sliding_params传入_velocity_calc_sliding中，根据sliding_params.method选择不同的速度计算方法。
+		sliding_ready = _velocity_calc_sliding.update(mocap_position, mocap_sample_ts, sliding_params);
+		sliding_world = sliding_ready ? _velocity_calc_sliding.velocity() : matrix::Vector3f(NAN, NAN, NAN);
 
-		const bool mocap_position_valid = PX4_ISFINITE(_mocap_odometry.position[0]) // 动捕三轴位置是否都有效
-						  && PX4_ISFINITE(_mocap_odometry.position[1])
-						  && PX4_ISFINITE(_mocap_odometry.position[2]);
-		const bool acceleration_valid = PX4_ISFINITE(_vehicle_acceleration.xyz[0]) // Kalman IMU 预测输入是否有效
-						&& PX4_ISFINITE(_vehicle_acceleration.xyz[1])
-						&& PX4_ISFINITE(_vehicle_acceleration.xyz[2]);
-		const bool attitude_valid = PX4_ISFINITE(_vehicle_attitude.q[0]) // 姿态四元数是否有效且不是全零
-					    && PX4_ISFINITE(_vehicle_attitude.q[1])
-					    && PX4_ISFINITE(_vehicle_attitude.q[2])
-					    && PX4_ISFINITE(_vehicle_attitude.q[3])
-					    && (fabsf(_vehicle_attitude.q[0]) + fabsf(_vehicle_attitude.q[1])
-						+ fabsf(_vehicle_attitude.q[2]) + fabsf(_vehicle_attitude.q[3]) > 0.5f);
-		_q = PX4_ISFINITE(_vehicle_angular_velocity.xyz[1]) ? _vehicle_angular_velocity.xyz[1] : NAN;
-
-		if (mocap_position_valid) {
-			_h = _mocap_odometry.position[2];
-
-			const matrix::Vector3f mocap_position(_mocap_odometry.position[0], _mocap_odometry.position[1],
-							      _mocap_odometry.position[2]); // 世界系位置测量，单位 m
-			const matrix::Vector3f accel_body(_vehicle_acceleration.xyz[0], _vehicle_acceleration.xyz[1],
-							  _vehicle_acceleration.xyz[2]); // body FRD 加速度测量，单位 m/s^2，包含重力
-			const matrix::Quatf q_nb(_vehicle_attitude.q); // body 到世界系的姿态四元数
-			VelocityCalc::Params sliding_params =
-				_velocity_calc_params; // 滑窗算法调试实例参数，保留 QGC 滑窗长度/跳点门限
-			sliding_params.method = VelocityCalc::Method::SlidingWindow;
-			VelocityCalc::Params kalman_params =
-				_velocity_calc_params; // Kalman 算法调试实例参数，保留 QGC Kalman 噪声/门限
-			kalman_params.method = VelocityCalc::Method::Kalman;
-
-			const bool sliding_ready = _velocity_calc_sliding.update(mocap_position, ts,
-						   sliding_params); // 滑窗速度是否有效
-			const bool kalman_ready = attitude_valid && acceleration_valid
-						  && _velocity_calc_kalman.update(mocap_position, ts, accel_body, q_nb, kalman_params); // Kalman速度是否有效
-
-			const matrix::Vector3f sliding_world = sliding_ready ? _velocity_calc_sliding.velocity() :
-							       matrix::Vector3f(NAN, NAN, NAN); // 滑窗世界系速度，单位 m/s
-			const matrix::Vector3f kalman_world = kalman_ready ? _velocity_calc_kalman.velocity() :
-							      matrix::Vector3f(NAN, NAN, NAN); // Kalman世界系速度，单位 m/s
-			matrix::Vector3f sliding_body(NAN, NAN, NAN); // 滑窗 body FRD 速度，单位 m/s
-			matrix::Vector3f kalman_body(NAN, NAN, NAN);  // Kalman body FRD 速度，单位 m/s
-
-			if (attitude_valid) {
-				const matrix::Dcmf R_nb{matrix::Quatf(_vehicle_attitude.q)}; // body 到世界系旋转矩阵
-
-				if (sliding_ready) {
-					sliding_body = R_nb.transpose() * sliding_world;
-				}
-
-				if (kalman_ready) {
-					kalman_body = R_nb.transpose() * kalman_world;
-				}
-			}
-
-			static constexpr hrt_abstime VELOCITY_DEBUG_ARRAY_INTERVAL_US{50000}; // debug_array发布间隔，20Hz
-
-			if ((_last_velocity_debug_pub == 0) || (now - _last_velocity_debug_pub >= VELOCITY_DEBUG_ARRAY_INTERVAL_US)) {
-				_last_velocity_debug_pub = now;
-				debug_array_s velocity_debug_msg{};
-				velocity_debug_msg.timestamp = now;
-				velocity_debug_msg.id = 1;
-				velocity_debug_msg.name[0] = 'v';
-				velocity_debug_msg.name[1] = 'e';
-				velocity_debug_msg.name[2] = 'l';
-				velocity_debug_msg.name[3] = '_';
-				velocity_debug_msg.name[4] = 'c';
-				velocity_debug_msg.name[5] = 'm';
-				velocity_debug_msg.name[6] = 'p';
-
-				for (uint8_t i = 0; i < debug_array_s::ARRAY_SIZE; i++) {
-					velocity_debug_msg.data[i] = NAN;
-				}
-
-				// data[0..2]   : 滑窗世界系速度 vx/vy/vz, m/s
-				// data[3..5]   : Kalman世界系速度 vx/vy/vz, m/s
-				// data[6..8]   : Kalman - 滑窗 的世界系速度差, m/s
-				// data[9..11]  : 滑窗 body FRD 速度 u/v/w, m/s
-				// data[12..14] : Kalman body FRD 速度 u/v/w, m/s
-				// data[15..17] : Kalman - 滑窗 的 body FRD 速度差, m/s
-				// data[18]     : 滑窗 ready 标志，1=有效，0=无效
-				// data[19]     : Kalman ready 标志，1=有效，0=无效
-				// data[20]     : 当前控制选择，0=滑窗，1=Kalman
-				for (uint8_t axis = 0; axis < 3; axis++) {
-					velocity_debug_msg.data[axis] = sliding_world(axis);
-					velocity_debug_msg.data[axis + 3] = kalman_world(axis);
-					velocity_debug_msg.data[axis + 6] = kalman_world(axis) - sliding_world(axis);
-					velocity_debug_msg.data[axis + 9] = sliding_body(axis);
-					velocity_debug_msg.data[axis + 12] = kalman_body(axis);
-					velocity_debug_msg.data[axis + 15] = kalman_body(axis) - sliding_body(axis);
-				}
-
-				velocity_debug_msg.data[18] = sliding_ready ? 1.f : 0.f;
-				velocity_debug_msg.data[19] = kalman_ready ? 1.f : 0.f;
-				velocity_debug_msg.data[20] = (_velocity_calc_params.method == VelocityCalc::Method::Kalman) ? 1.f : 0.f;
-				_velocity_debug_array_pub.publish(velocity_debug_msg);
-			}
-
-			const bool use_kalman_velocity = (_velocity_calc_params.method ==
-							  VelocityCalc::Method::Kalman); // 控制通道选择哪套速度
-			const bool velocity_ready = use_kalman_velocity ? kalman_ready : sliding_ready; // 被选中算法的速度是否有效
-
-			if (velocity_ready && attitude_valid) {
-				const matrix::Vector3f v_ned = use_kalman_velocity ? kalman_world :
-							       sliding_world; // 被控制器使用的世界系速度
-				const matrix::Vector3f v_body = use_kalman_velocity ? kalman_body : sliding_body; // 被控制器使用的body速度
-
-				_u = v_body(0);
-				_w = v_body(2);
-				_hdot = v_ned(2);
-
-			} else {
-				_u = NAN;
-				_w = NAN;
-				_hdot = NAN;
-			}
-
-		} else {
-			_u = NAN;
-			_w = NAN;
-			_h = NAN;
-			_hdot = NAN;
-			_q = NAN;
+		if (has_vehicle_attitude) {
+			const matrix::Dcmf R_nb{matrix::Quatf(_vehicle_attitude.q)}; // body 到世界系旋转矩阵
+			sliding_body = sliding_ready ? R_nb.transpose() * sliding_world : matrix::Vector3f(NAN, NAN, NAN);
 		}
+	}
 
-		// =====================
-		// 发布期望力
-		// =====================
-		_hydro_allocate_message_sub.update(&_hydro_allocate_message);
+	// 被控制器使用的世界系速度
+	const matrix::Vector3f v_ned = (_velocity_method == VelocityCalc::Method::Kalman) ? kalman_world : sliding_world;
+	// 被控制器使用的body速度
+	const matrix::Vector3f v_body = (_velocity_method == VelocityCalc::Method::Kalman) ? kalman_body : sliding_body;
 
-		float fx_sp = 0.0f;
-		float fz_sp = 0.0f;
+	_u = v_body(0);
+	_w = v_body(2);
+	_hdot = v_ned(2);
+
+	// 把速度发布出去，控制分配会用到
+	hydro_velocity_s hydro_velocity_msg{};
+	hydro_velocity_msg.timestamp = now;
+
+	if (PX4_ISFINITE(_u) && PX4_ISFINITE(_w)) {
+		hydro_velocity_msg.speed_squared = _u * _u + _w * _w;
+
+	} else {
+		// 估算器尚未产生有效速度时发布人工备用速度；消息字段要求 (m/s)^2。
+		hydro_velocity_msg.speed_squared = alternative_speed * alternative_speed;
+	}
+
+	_hydro_velocity_pub.publish(hydro_velocity_msg);
+
+	// =====================
+	// 发布期望力
+	// =====================
+	if (in_stab) {   // 自稳模式
+
+		_vehicle_angular_velocity_sub.update(&_vehicle_angular_velocity);
+		_hydro_allocation_residual_sub.update(&_hydro_allocation_residual);  // 订阅残差
+		_q = _vehicle_angular_velocity.xyz[1];  // 机体 y 轴角速度 q，单位 rad/s
+		_h = _mocap_odometry.position[2];  // 深度
 
 		const bool control_state_valid = PX4_ISFINITE(_h) && PX4_ISFINITE(_hdot) && PX4_ISFINITE(_u)
 						 && PX4_ISFINITE(_w) && PX4_ISFINITE(_q)
-						 && PX4_ISFINITE(_vehicle_attitude.q[0]) && PX4_ISFINITE(_vehicle_attitude.q[1])
-						 && PX4_ISFINITE(_vehicle_attitude.q[2]) && PX4_ISFINITE(_vehicle_attitude.q[3]);
+						 && has_vehicle_attitude; // _u/_w 的坐标转换依赖有效姿态；复用上游完整检查，避免重复检查四元数分量。
 
-		if (in_stab && control_state_valid) {
-			const float theta = matrix::Eulerf(matrix::Quatf(_vehicle_attitude.q)).theta();
-			float residual_fx = 0.0f;
-			float residual_fz = 0.0f;
+		if (control_state_valid) {
+			float residual_fx_raw = 0.0f;
+			float residual_fz_raw = 0.0f;
+			float target_fx = 0.0f;
+			float target_fz = 0.0f;
 
-			const bool have_residual_input = (_hydro_allocate_message.timestamp > 0u) &&
-							 PX4_ISFINITE(_hydro_allocate_message.actuator_optimed[0]) &&
-							 PX4_ISFINITE(_hydro_allocate_message.actuator_optimed[1]) &&
-							 PX4_ISFINITE(_hydro_allocate_message.actuator_optimed[2]) &&
-							 PX4_ISFINITE(_hydro_allocate_message.actuator_optimed[3]);
+			// hydro_allocator 通过专用 residual topic 发布 raw residual。
+			const bool residual_fresh = (_hydro_allocation_residual.timestamp > 0u)
+						    && (now >= _hydro_allocation_residual.timestamp)
+						    && ((now - _hydro_allocation_residual.timestamp) <= RESIDUAL_TIMEOUT_US);
+			const bool have_residual_input = residual_fresh
+							 && PX4_ISFINITE(_hydro_allocation_residual.residual_fx)
+							 && PX4_ISFINITE(_hydro_allocation_residual.residual_fz)
+							 && PX4_ISFINITE(_hydro_allocation_residual.fx_cmd)
+							 && PX4_ISFINITE(_hydro_allocation_residual.fz_cmd);
 
 			if (have_residual_input) {
-				const float T1 = _hydro_allocate_message.actuator_optimed[2];
-				const float T2 = _hydro_allocate_message.actuator_optimed[3];
-				const float dw1 = _hydro_allocate_message.actuator_optimed[0];
-				const float dw2 = _hydro_allocate_message.actuator_optimed[1];
+				residual_fx_raw = _hydro_allocation_residual.residual_fx;
+				residual_fz_raw = _hydro_allocation_residual.residual_fz;
+				target_fx = _hydro_allocation_residual.fx_cmd;
+				target_fz = _hydro_allocation_residual.fz_cmd;
 
-				const auto residual = _allocation_residual.update(T1, T2, dw1, dw2, _last_fx_sp, _last_fz_sp,
-						      _u, _w, _q, theta, dt, _mav_residual_model_params,
-						      _allocation_residual_params);
-				residual_fx = residual.treated_delta_fx;
-				residual_fz = residual.treated_delta_fz;
+				// 残差通道只做 freshness、死区和限幅，不再做滤波。
+				_delta_fx = process_allocation_residual(residual_fx_raw, target_fx, _speed_adp_params.v_residual_deadzone,
+									_speed_adp_params.v_residual_max);
+				_delta_fz = process_allocation_residual(residual_fz_raw, target_fz, _depth_adp_params.h_residual_deadzone,
+									_depth_adp_params.h_residual_max);
+
+			} else {
+				_delta_fx = 0.f;
+				_delta_fz = 0.f;
 			}
-
-			_delta_fx_pch = residual_fx;
-			_delta_fz_pch = residual_fz;
 
 			const float depth = _h;
 			const float depth_sp = _param_hy_depth_sp.get();
-
 			const float nu_h = _hdot; // 与 depth 同向（向下为正）
-			const float Fb_z = _depth_mrac.compute_baseline(depth, nu_h, depth_sp, _mav_params, _depth_adp_params);
-			fz_sp = _depth_mrac.update(_u, _w, _q, depth, nu_h, Fb_z, depth_sp, dt,
-						   _mav_params, _depth_adp_params, _fz_min, _fz_max, _delta_fz_pch);
-
-			// 速度参考（暂仍保持你之前的占位，后续可接 RC / 任务规划）
-			const float v_sp = 0.f;
+			const float v_sp = _param_hy_speed_sp.get();
 			const float V_meas = std::sqrt(_u * _u + _w * _w);
-			const float Fb_x = _speed_mrac.compute_baseline(V_meas, v_sp, _mav_params, _speed_adp_params);
-			fx_sp = _speed_mrac.update(_u, _w, _q, Fb_x, v_sp, dt,
-						   _mav_params, _speed_adp_params, _fx_min, _fx_max, _delta_fx_pch);
 
-			_last_fx_sp = fx_sp;
-			_last_fz_sp = fz_sp;
+			if (_control_method == CONTROL_METHOD_PID) {
 
-		} else {
-			_delta_fx_pch = 0.0f;
-			_delta_fz_pch = 0.0f;
+				_is_mrac_need_reset = true;
 
-			if (!in_stab) {
-				_last_fx_sp = 0.0f;
-				_last_fz_sp = 0.0f;
+				if (_is_pid_need_reset) {
+					// PID 首次 update() 会使用当前测量建立微分和时间基准。
+					_depth_position_pid.reset();
+					_depth_velocity_pid.reset();
+					_speed_pid.reset();
+					_is_pid_need_reset = false;
+				}
+
+				// 深度串级外环把深度误差转换为向下为正的速度目标，内环再把速度误差转换为 Fz。
+				const float depth_velocity_sp = _depth_position_pid.update(depth_sp, depth, _depth_position_pid_params, 0.f);
+
+				// DepthMRAC 中的常值不确定项以 -G_bar 进入控制量，PID 配平保持同一符号约定。
+				const float depth_trim = PX4_ISFINITE(_G_bar) ? -_G_bar : 0.f;
+				_fz_sp = _depth_velocity_pid.update(depth_velocity_sp, nu_h, _depth_velocity_pid_params, depth_trim);
+				_fx_sp = _speed_pid.update(v_sp, V_meas, _speed_pid_params, v_sp);
+
+			} else {
+
+				_is_pid_need_reset = true;
+
+				if (_is_mrac_need_reset) {
+					// MRAC reset() 需要当前有效测量，因此在首个有效控制周期执行。
+					_depth_mrac.reset(depth, nu_h, depth_sp, _G_bar);
+					_speed_mrac.reset(V_meas, v_sp);
+					_is_mrac_need_reset = false;
+				}
+
+				const float Fb_z = _depth_mrac.compute_baseline(depth, nu_h, depth_sp, _m, _depth_adp_params);
+				_fz_sp = _depth_mrac.update(_u, _w, _q, depth, nu_h, Fb_z, depth_sp, _m, _G_bar,
+							    _depth_adp_params, _fz_min, _fz_max, _delta_fz);
+
+				// 速度目标与深度目标一样直接来自 QGC 参数；V_meas 是合速度，因此 HY_SPEED_SP 只允许非负值。
+				const float Fb_x = _speed_mrac.compute_baseline(V_meas, v_sp, _m, _speed_adp_params);
+				_fx_sp = _speed_mrac.update(_u, _w, _q, Fb_x, v_sp, _m, _speed_adp_params,
+							    _min_thrust, _max_thrust, _delta_fx);
 			}
+
+		} else {   // 如果没有获取完整的状态量，期望力设为0。
+
+			_is_mrac_need_reset = true;
+			_is_pid_need_reset = true;
+
+			_fx_sp = 0.f;
+			_fz_sp = 0.f;
+
 		}
 
-		vehicle_thrust_setpoint_s thrust_sp{};
-		thrust_sp.timestamp = now;
-		thrust_sp.timestamp_sample = now;
-		thrust_sp.xyz[0] = fx_sp;
-		thrust_sp.xyz[1] = 0.f;
-		thrust_sp.xyz[2] = fz_sp;
-		_hydro_thrust_sp_pub.publish(thrust_sp);
+	} else if (in_manual) {   // 应该把控制器积分状态清零
 
-		_was_in_stab = in_stab;
+
+		_is_mrac_need_reset = true;
+		_is_pid_need_reset = true;
+
+		const float manual_fx = is_rc_connected && PX4_ISFINITE(_manual_control_setpoint.throttle) ?
+					(_manual_control_setpoint.throttle + 1.f) *
+					.5f * _manual_thrust_fx_thr : 0.f; // 油门杆 [-1,1] 转成 [0,thr] 的手动 Fx 指令。
+		const float manual_fz = is_rc_connected && PX4_ISFINITE(_manual_control_setpoint.pitch) ?
+					-_manual_control_setpoint.pitch * _manual_thrust_fz_thr :
+					0.f; // 油门杆 [-1,1] 转成 [-thr,thr] 的手动 Fz 指令。
+		_fx_sp = manual_fx * 2.f * _max_thrust;
+		_fz_sp = manual_fz *  _max_thrust;   // 水翼舵机最多就在45度
+
+	} else {   // 其他情况下，期望力直接给0
+
+
+		_is_mrac_need_reset = true;
+		_fx_sp = 0.f;
+		_fz_sp = 0.f;
 	}
+
+	vehicle_thrust_setpoint_s thrust_sp{};
+	thrust_sp.timestamp = now;
+	thrust_sp.timestamp_sample = (mocap_sample_ts != 0) ? mocap_sample_ts : now;
+	// hydro_thrust_setpoint 复用 vehicle_thrust_setpoint_s 结构体，但 xyz 单位是 N。
+	// 该 topic 只供自定义 hydro allocator 消费，不能接入 PX4 标准归一化 thrust 链。
+	// 在消息出口统一施加电池补偿，STAB、MANUAL和零输出共用同一规则。
+	thrust_sp.xyz[0] = _fx_sp * _battery_scale;
+	thrust_sp.xyz[1] = 0.f;
+	thrust_sp.xyz[2] = _fz_sp * _battery_scale;
+	_hydro_thrust_sp_pub.publish(thrust_sp);
 
 	vehicle_attitude_setpoint_s att_sp{};
 	att_sp.timestamp = now;
 	att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max,
 					    -_manual_roll_max, _manual_roll_max);
-	att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max,
+	// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
+	att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max + _pitch_setpoint_offset,
 					     -_manual_pitch_max, _manual_pitch_max);
-	att_sp.yaw_body = NAN;
-	att_sp.yaw_sp_move_rate = 0.f;
-	att_sp.thrust_body[0] = _last_fx_sp;
-	att_sp.thrust_body[1] = 0.f;
-	att_sp.thrust_body[2] = _last_fz_sp;
+	// yaw 轴保持当前角度。
+	att_sp.yaw_body = current_yaw;
+	// Fx/Fz 通过 hydro_thrust_setpoint 单独发布，单位是 N；不要写入标准归一化 thrust_body。
 	_attitude_sp_pub.publish(att_sp);
+
+	/* debug_array 发布 */
+	if (now - _last_velocity_debug_pub >= DEBUG_ARRAY_INTERVAL_US) {  // 决定了发送频率
+		_last_velocity_debug_pub = now;
+
+		debug_array_s debug_msg{};
+		debug_msg.timestamp = now;
+
+		switch (_debug_array_type) {
+
+		case DEBUG_ARRAY_TYPE_VELOCITY:
+			debug_msg.id = DEBUG_ARRAY_TYPE_VELOCITY + 1;
+			set_debug_array_name(debug_msg, "velocity");
+
+			// data[0..2]   : 滑窗世界系速度 vx/vy/vz, m/s
+			// data[3..5]   : Kalman世界系速度 vx/vy/vz, m/s
+			// data[6..8]   : Kalman - 滑窗 的世界系速度差, m/s
+			// data[9..11]  : 滑窗 body FRD 速度 u/v/w, m/s
+			// data[12..14] : Kalman body FRD 速度 u/v/w, m/s
+			// data[15..17] : Kalman - 滑窗 的 body FRD 速度差, m/s
+			// data[18]     : 滑窗 ready 标志，1=有效，0=无效
+			// data[19]     : Kalman ready 标志，1=有效，0=无效
+			// data[20]     : 当前控制选择，0=滑窗，1=Kalman
+			for (uint8_t axis = 0; axis < 3; axis++) {
+				debug_msg.data[axis] = sliding_world(axis);
+				debug_msg.data[axis + 3] = kalman_world(axis);
+				debug_msg.data[axis + 6] = kalman_world(axis) - sliding_world(axis);
+				debug_msg.data[axis + 9] = sliding_body(axis);
+				debug_msg.data[axis + 12] = kalman_body(axis);
+				debug_msg.data[axis + 15] = kalman_body(axis) - sliding_body(axis);
+			}
+
+			break;
+
+		case DEBUG_ARRAY_TYPE_CONTROL :
+			debug_msg.id = DEBUG_ARRAY_TYPE_CONTROL + 1;
+			set_debug_array_name(debug_msg, "control");
+			break;
+
+		case DEBUG_ARRAY_TYPE_RESIDUAL:
+			debug_msg.id = DEBUG_ARRAY_TYPE_RESIDUAL + 1;
+			set_debug_array_name(debug_msg, "residual");
+			break;
+
+		default:
+
+			break;
+		}
+
+		_velocity_debug_array_pub.publish(debug_msg);
+	}
 
 	perf_end(_loop_perf);
 }
 
 /**
- * @brief PX4 模块启动入口，创建模块对象并注册调度回调。
+ * @brief PX4 模块启动入口，创建模块对象并启动固定周期调度。
  *
  * @param argc CLI 参数数量，本函数当前不解析额外参数。
  * @param argv CLI 参数数组，本函数当前不解析额外参数。

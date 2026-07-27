@@ -54,13 +54,13 @@
 #include <px4_platform_common/defines.h>
 #include <px4_platform_common/module.h>
 #include <px4_platform_common/module_params.h>
-#include <px4_platform_common/px4_work_queue/WorkItem.hpp>
+#include <px4_platform_common/px4_work_queue/ScheduledWorkItem.hpp>
 
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
-#include <uORB/SubscriptionCallback.hpp>
 #include <uORB/SubscriptionInterval.hpp>
 
+#include <uORB/topics/battery_status.h>
 #include <uORB/topics/debug_array.h>
 #include <uORB/topics/debug_value.h>
 #include <uORB/topics/manual_control_setpoint.h>
@@ -72,26 +72,28 @@
 #include <uORB/topics/vehicle_odometry.h>
 #include <uORB/topics/vehicle_thrust_setpoint.h>
 #include <uORB/topics/vehicle_status.h>
-#include <uORB/topics/hydro_allocate_message.h>
+#include <uORB/topics/hydro_allocation_residual.h>
+#include <uORB/topics/hydro_velocity.h>
 
 #include <matrix/math.hpp>
 
 #include <lib/algorithm/DepthMRAC.hpp>
-#include <lib/algorithm/AllocationResidual.hpp>
 #include <lib/algorithm/velocityCalc.hpp>
 #include <lib/algorithm/SpeedMRAC.hpp>
+#include <lib/algorithm/SimplePID.hpp>
+#include <lib/algorithm/timer.h>
 
 using namespace time_literals;
 
 class HydroPositionControl final : public ModuleBase<HydroPositionControl>,
 	public ModuleParams,
-	public px4::WorkItem
+	public px4::ScheduledWorkItem
 {
 public:
 	/**
 	 * @brief 构造 hydro_pos_control 模块对象。
 	 *
-	 * @usage 由 `task_spawn()` 创建；对象创建后需要调用 `init()` 注册调度回调。
+	 * @usage 由 `task_spawn()` 创建；对象创建后需要调用 `init()` 启动固定周期调度。
 	 */
 	HydroPositionControl();
 
@@ -129,46 +131,42 @@ public:
 	static int print_usage(const char *reason = nullptr);
 
 	/**
-	 * @brief 初始化订阅和工作队列触发源。
+	 * @brief 初始化订阅和固定周期工作队列调度。
 	 *
-	 * @return true 表示初始化成功；false 表示回调注册失败。
+	 * @return true 表示初始化成功。
 	 */
 	bool init();
 
 private:
 	/**
-	 * @brief 模块主循环，由 manual_control_setpoint 回调调度。
+	 * @brief 模块主循环，由 WorkQueue 按固定周期调度。
 	 *
 	 * @usage 内部完成参数更新、速度估计、姿态目标和期望力 setpoint 发布。
 	 */
 	void Run() override;
 
 	/**
-	 * @brief 将参数系统中的值缓存为 MRAC、限幅和速度估计所需的成员变量。
+	 * @brief 将参数系统中的值缓存为 PID/MRAC、限幅和速度估计所需的成员变量。
 	 *
 	 * @usage 参数更新或首次运行时调用，避免 Run() 中反复直接读取参数系统。
 	 */
 	void _update_cached_params_from_param_system();
 
 	/**
-	 * @brief 确保参数缓存已经初始化。
-	 *
-	 * @usage 首次进入 Run() 时兜底调用，防止上电后未触发 parameter_update 导致缓存保持默认值。
+	 * @brief 清除速度 PID 和深度串级 PID 状态，并标记 MRAC 需在下一个有效控制周期重置。
+	 * @param 无。
+	 * @return 无。
+	 * @usage 离开 STAB、状态无效或 PID/MRAC 选择发生变化时调用。
 	 */
-	void _ensure_cached_params_initialized();
+	void reset_controllers();
 
-	/**
-	 * @brief 重置深度/速度自适应控制器的内部自适应状态。
-	 *
-	 * @usage 每次从非自稳模式切换到自稳模式时调用，确保 MRAC 参数从当前状态重新初始化。
-	 */
-	void _reset_adaptive_controllers();
-
-	// 动捕位置输入：只在本轮遥控器触发的 Run() 中发现更新时进入速度/深度控制器。
+	// 动捕位置输入：周期 Run() 中发现更新时刷新动捕 watchdog 并进入速度/深度控制器。
 	uORB::Subscription _mocap_odometry_sub{ORB_ID(vehicle_mocap_odometry)};
 
-	// 调度触发：只要有遥控器输入更新，就发布姿态 setpoint。
-	uORB::SubscriptionCallbackWorkItem _manual_control_setpoint_sub{this, ORB_ID(manual_control_setpoint)};
+	// 遥控器输入：周期 Run() 中轮询，未更新时沿用上一帧缓存。
+	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
+	// 电池状态：读取电压补偿比例，只用于缩放最终发布的物理期望力。
+	uORB::Subscription _battery_status_sub{ORB_ID(battery_status)};
 
 	// 额外传感：姿态、加速度、角速度
 	uORB::Subscription _vehicle_attitude_sub{ORB_ID(vehicle_attitude)};               ///< 机体姿态 q_nb，用于速度从世界系转 body FRD
@@ -176,8 +174,8 @@ private:
 	uORB::Subscription _vehicle_angular_velocity_sub{ORB_ID(vehicle_angular_velocity)}; ///< body FRD 角速度，取 pitch rate 给控制器
 	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)};                  ///< 当前导航状态，用于只在自稳模式运行位置控制器
 
-	// 最新控制分配结果（用于残差计算）
-	uORB::Subscription _hydro_allocate_message_sub{ORB_ID(hydro_allocate_message)};
+	// 最新分配残差信号（用于PCH/MRAC残差反馈）
+	uORB::Subscription _hydro_allocation_residual_sub{ORB_ID(hydro_allocation_residual)};
 
 	// 参数更新
 	uORB::SubscriptionInterval _parameter_update_sub{ORB_ID(parameter_update), 1_s};
@@ -187,6 +185,7 @@ private:
 
 	// 任务2/3：发布期望力（用于后续控制分配）
 	uORB::Publication<vehicle_thrust_setpoint_s> _hydro_thrust_sp_pub{ORB_ID(hydro_thrust_setpoint)};
+	uORB::Publication<hydro_velocity_s> _hydro_velocity_pub{ORB_ID(hydro_velocity)}; ///< 发布 hydro 速度估计，供分配器计算水翼动压
 	uORB::Publication<debug_array_s> _velocity_debug_array_pub{ORB_ID(debug_array)}; ///< 发布两种速度算法结果，供 PlotJuggler 对比
 
 	// 订阅缓存
@@ -196,7 +195,7 @@ private:
 	vehicle_odometry_s _mocap_odometry{};                       ///< 外部视觉/动捕里程计输入缓存，position 单位 m
 	vehicle_acceleration_s _vehicle_acceleration{};             ///< 加速度消息缓存，body FRD，单位 m/s^2
 	vehicle_status_s _vehicle_status{};                         ///< 车辆模式状态缓存
-	hydro_allocate_message_s _hydro_allocate_message{};         ///< 控制分配结果缓存，用于残差估计
+	hydro_allocation_residual_s _hydro_allocation_residual{};   ///< 控制分配残差缓存，符号约定由allocator发布端定义
 
 	// 估计/派生状态（自适应控制可能用到）
 	float _u{NAN};       // body-x (FRD) forward speed
@@ -204,50 +203,103 @@ private:
 	float _hdot{NAN};    // depth rate (depth positive down)
 	float _h{NAN};       // depth estimate (positive down)
 	float _q{NAN};       // body-y pitch rate (rad/s)
-	float _pos_jump_gate{0.15f};                         ///< 动捕位置跳变剔除门限，单位 m
+
+	VelocityCalc::Method _velocity_method{VelocityCalc::Method::SlidingWindow}; ///< 速度估计方法：0=滑窗，1=Kalman
+	VelocityCalc _velocity_calc_sliding{};               ///< 始终运行的滑动窗口速度估计器
+	VelocityCalc _velocity_calc_kalman{};                ///< 始终运行的 Kalman 速度估计器
 	VelocityCalc::Params _velocity_calc_params{};        ///< 从 QGC 参数缓存后的速度估计器参数
 
 	// 控制器状态
-	float _depth_i{0.f};
-	float _speed_i{0.f};
-	hrt_abstime _last_ctrl_ts{0};                        ///< 上一次控制循环时间戳，单位 us
 	hrt_abstime _last_velocity_debug_pub{0};             ///< 上一次 debug_array 速度对比发布时间戳，单位 us
-	VelocityCalc _velocity_calc_sliding{};               ///< 始终运行的滑动窗口速度估计器
-	VelocityCalc _velocity_calc_kalman{};                ///< 始终运行的 Kalman 速度估计器
-	bool _was_in_stab{false};                            ///< 上一轮是否处于自稳模式，用于检测切入边沿
+	int32_t _debug_array_type{0}; ///< QGC 参数选择的 debug_array 数据类型：0=velocity，1=control，2=residual。
+
+	DEV_TIMER_t _mocap_update_timer{};                   ///< 动捕更新 watchdog；收到新 vehicle_mocap_odometry 时重启。
 
 	perf_counter_t _loop_perf{nullptr};
 
-	// MRAC controllers (library)
+	// STAB force controllers (library)
 	DepthMRAC _depth_mrac{};
 	SpeedMRAC _speed_mrac{};
-	AllocationResidual _allocation_residual{};
+	SimplePID _depth_position_pid{}; ///< 深度串级外环 PID：深度误差转换为垂向速度目标，向下为正。
+	SimplePID _depth_velocity_pid{}; ///< 深度串级内环 PID：垂向速度误差转换为机体 z 向期望力 Fz。
+	SimplePID _speed_pid{}; ///< 合速度通道 PID，输出为机体 x 向期望力 Fx。
+	SimplePIDParams _depth_position_pid_params{}; ///< QGC 配置的深度外环 PID 参数和垂向速度目标限制。
+	SimplePIDParams _depth_velocity_pid_params{}; ///< QGC 配置的深度速度内环 PID 参数和 Fz 限制。
+	SimplePIDParams _speed_pid_params{}; ///< QGC 配置的合速度 PID 参数和 Fx 限制。
 
-	// Cached MRAC parameters (updated from param system in this module)
-	MAVParams _mav_params{};
+	bool _is_pid_need_reset{false}; ///< 下一个有效 STAB 周期是否需要重置PID控制器。
+	bool _is_mrac_need_reset{false}; ///< 下一个有效 STAB 周期是否需要重置MRAC控制器。
+	int32_t _control_method{0}; ///< STAB 控制器选择：0=PID，1=MRAC。
+
+	// Cached PID/MRAC parameters (updated from param system in this module)
+	float _m{2.977f}; ///< 潜航器等效质量，单位 kg，由 HY_MASS 参数缓存。
+	float _G_bar{0.f}; ///< 净重力/配平重量，单位 N，由 HY_G_BAR 参数缓存。
 	DepthAdpParams _depth_adp_params{};
 	AdpParams _speed_adp_params{};
+
 	float _fz_min{-50.f};
 	float _fz_max{50.f};
-	float _fx_min{-50.f};
-	float _fx_max{50.f};
+	float _min_thrust{-5.f}; ///< 速度通道 Fx 输出下限，单位 N；由 HY_MIN_THRUST 配置。
+	float _max_thrust{26.f}; ///< 单个水下推进器最大推力，单位 N；用于 Fx 上限和手动推力映射。
 
-	float _last_fx_sp{0.f};
-	float _last_fz_sp{0.f};
-	float _delta_fx_pch{0.f};
-	float _delta_fz_pch{0.f};
+	float _fx_sp{0.f};    // 控制器输出
+	float _fz_sp{0.f};    // 控制器输出
+	float _delta_fx{0.f};  // 残差
+	float _delta_fz{0.f};
 
-	MAVResidualModelParams _mav_residual_model_params{};
-	AllocationResidualParams _allocation_residual_params{};
+	/**
+	 * @brief 对控制分配输出的原始残差做 PCH 前处理。
+	 *
+	 * @usage Run() 中分别处理 Fx/Fz 残差；输入残差符号约定为 command - actual。
+	 * @return 经过死区和限幅后的残差。
+	 */
+	float process_allocation_residual(float residual, float target, float deadzone, float residual_max);
 
 	float _manual_pitch_max{0.0f}; ///< pitch 杆映射到 pitch_body 的最大角度，单位 rad。
+	float _pitch_setpoint_offset{0.0f}; ///< pitch 目标零位偏移，来自 HY_PSP_OFF，参数单位 deg、缓存单位 rad。
 	float _manual_roll_max{0.0f};  ///< roll 杆映射到 roll_body 的最大角度，单位 rad。
+	float _manual_thrust_fx_thr{0.5f}; ///< 油门杆映射到手动 Fx 指令时的归一化上限，范围 0..1。
+	float _manual_thrust_fz_thr{0.5f}; ///< pitch 杆映射到手动 Fz 指令时的归一化绝对值上限，范围 0..1。
+	float _battery_scale{1.0f}; ///< 最近一次有效的 battery_status.scale，仅用于期望力电压补偿。
 
 	DEFINE_PARAMETERS(
+		// 电池电压补偿开关；只影响 hydro_thrust_setpoint，不影响姿态目标。
+		(ParamBool<px4::params::HY_BAT_SCALE_EN>) _param_hy_bat_scale_en,
+
 		// 深度目标(QGC)
 		(ParamFloat<px4::params::HY_DEPTH_SP>) _param_hy_depth_sp,
+		(ParamFloat<px4::params::HY_SPEED_SP>) _param_hy_speed_sp, ///< QGC 配置的合速度目标，单位 m/s。
+		(ParamFloat<px4::params::HY_ALT_SPEED>)
+		_param_hy_alt_speed, ///< 测速无效时发布的人工备用速度，单位 m/s。
 		(ParamFloat<px4::params::HY_POS_JMP_GATE>) _param_hy_pos_jmp_gate,
 		(ParamInt<px4::params::HY_VEL_METHOD>) _param_hy_vel_method,
+		(ParamInt<px4::params::HY_CTRL_METHOD>) _param_hy_ctrl_method,
+
+		// ========= PID: longitudinal speed loop =========
+		(ParamFloat<px4::params::HY_V_PID_P>) _param_hy_v_pid_p,
+		(ParamFloat<px4::params::HY_V_PID_I>) _param_hy_v_pid_i,
+		(ParamFloat<px4::params::HY_V_PID_D>) _param_hy_v_pid_d,
+		(ParamFloat<px4::params::HY_V_PID_FF>) _param_hy_v_pid_ff,
+		(ParamFloat<px4::params::HY_V_PID_IMAX>) _param_hy_v_pid_imax,
+		(ParamFloat<px4::params::HY_V_PID_DB>) _param_hy_v_pid_db,
+
+		// ========= PID: depth-position outer loop =========
+		(ParamFloat<px4::params::HY_DP_PID_P>) _param_hy_dp_pid_p,
+		(ParamFloat<px4::params::HY_DP_PID_I>) _param_hy_dp_pid_i,
+		(ParamFloat<px4::params::HY_DP_PID_D>) _param_hy_dp_pid_d,
+		(ParamFloat<px4::params::HY_DP_PID_IMAX>) _param_hy_dp_pid_imax,
+		(ParamFloat<px4::params::HY_DP_PID_DB>) _param_hy_dp_pid_db,
+		(ParamFloat<px4::params::HY_DP_VEL_LIM>) _param_hy_dp_vel_lim,
+
+		// ========= PID: depth-velocity inner loop =========
+		(ParamFloat<px4::params::HY_DV_PID_P>) _param_hy_dv_pid_p,
+		(ParamFloat<px4::params::HY_DV_PID_I>) _param_hy_dv_pid_i,
+		(ParamFloat<px4::params::HY_DV_PID_D>) _param_hy_dv_pid_d,
+		(ParamFloat<px4::params::HY_DV_PID_FF>) _param_hy_dv_pid_ff,
+		(ParamFloat<px4::params::HY_DV_PID_IMAX>) _param_hy_dv_pid_imax,
+		(ParamFloat<px4::params::HY_DV_PID_DB>) _param_hy_dv_pid_db,
+
+		(ParamInt<px4::params::HY_DBG_TYPE>) _param_hy_dbg_type,
 		(ParamInt<px4::params::HY_VEL_WIN>) _param_hy_vel_win,
 		(ParamFloat<px4::params::HY_KF_SIG_ACC>) _param_hy_kf_sig_acc,
 		(ParamFloat<px4::params::HY_KF_SIG_BIAS>) _param_hy_kf_sig_bias,
@@ -266,11 +318,13 @@ private:
 		// Manual stick to attitude limits
 		(ParamFloat<px4::params::HY_POS_P_MAX>) _param_hy_pos_p_max,
 		(ParamFloat<px4::params::HY_POS_R_MAX>) _param_hy_pos_r_max,
+		(ParamFloat<px4::params::HY_PSP_OFF>) _param_hy_psp_off, ///< QGC 配置的 pitch 目标零位偏移，单位 deg。
+		(ParamFloat<px4::params::HY_MAN_FX_THR>) _param_hy_man_fx_thr,
+		(ParamFloat<px4::params::HY_MAN_FZ_THR>) _param_hy_man_fz_thr,
 
-		// ========= MRAC: MAV params =========
+		// ========= Shared physical/model parameters =========
 		(ParamFloat<px4::params::HY_MASS>) _param_hy_mass,
 		(ParamFloat<px4::params::HY_G_BAR>) _param_hy_g_bar,
-		(ParamFloat<px4::params::HY_T_MAX>) _param_hy_t_max,
 
 		// ========= MRAC: depth adaptive params =========
 		(ParamFloat<px4::params::HY_D_OMEGA>) _param_hy_d_omega,
@@ -298,8 +352,8 @@ private:
 		// ========= MRAC: output limits =========
 		(ParamFloat<px4::params::HY_FZ_MIN>) _param_hy_fz_min,
 		(ParamFloat<px4::params::HY_FZ_MAX>) _param_hy_fz_max,
-		(ParamFloat<px4::params::HY_FX_MIN>) _param_hy_fx_min,
-		(ParamFloat<px4::params::HY_FX_MAX>) _param_hy_fx_max
+		(ParamFloat<px4::params::HY_MIN_THRUST>) _param_hy_min_thrust,
+		(ParamFloat<px4::params::HY_MAX_THRUST>) _param_hy_max_thrust
 	)
 };
 

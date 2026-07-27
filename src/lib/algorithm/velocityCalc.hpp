@@ -145,6 +145,37 @@ public:
 		    const matrix::Vector3f &accel_body, const matrix::Quatf &q_nb, const Params &params);
 
 	/**
+	 * @brief 仅执行 IMU 状态预测（不做位置修正）。
+	 *
+	 * @param timestamp 预测时刻时间戳，单位 us。
+	 * @param accel_body 当前 IMU body FRD 加速度，包含重力，单位 m/s^2。
+	 * @param q_nb 当前 body 到世界系姿态四元数。
+	 * @param params 用于预测的速度估计参数。
+	 * @return true 表示本次预测已执行且状态推进成功。
+	 */
+	bool predict(hrt_abstime timestamp, const matrix::Vector3f &accel_body, const matrix::Quatf &q_nb,
+		     const Params &params);
+
+	/**
+	 * @brief 仅执行位置修正（不做 IMU 预测）。
+	 *
+	 * @param timestamp 修正时刻时间戳，单位 us。
+	 * @param position 世界系位置观测，单位 m。
+	 * @param q_nb 可选 body 到世界系姿态四元数（用于启用动捕杆臂观测模型）。
+	 * @param params 用于修正与协方差更新的速度估计参数。
+	 * @return true 表示修正完成并可用于速度输出；
+	 *         false 表示未初始化、时间不一致、观测无效或被门限拒绝。
+	 */
+	bool correct(hrt_abstime timestamp, const matrix::Vector3f &position, const matrix::Quatf *q_nb, const Params &params);
+
+	/**
+	 * @brief 查询 Kalman 是否已完成位置初始化。
+	 *
+	 * @return true 表示已经拿到第一帧可用于 Kalman 的位置并建立状态。
+	 */
+	bool kalmanInitialized() const { return _kf_initialized; }
+
+	/**
 	 * @brief 返回当前速度计算方法。
 	 *
 	 * @return 当前 `Method` 枚举值。

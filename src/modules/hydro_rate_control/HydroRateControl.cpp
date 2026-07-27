@@ -37,225 +37,213 @@
 
 using matrix::Vector3f;
 
-static float map_manual_stick_to_output(float stick, float min_v, float max_v)
-{
-	if (!PX4_ISFINITE(stick)) {
-		return 0.f;
-	}
+static constexpr float ANGULAR_UPDATE_TIMEOUT_S{0.5f}; // vehicle_angular_velocity 最大允许断更时间，单位 s。
 
-	const float limited_stick = math::constrain(stick, -1.f, 1.f);
-	const float scale = (limited_stick >= 0.f) ? max_v : -min_v;
-
-	return math::constrain(limited_stick * scale, min_v, max_v);
-}
-
+/**
+ * @brief 构造 HydroRateControl 模块并加载初始控制参数。
+ *
+ * @usage task_spawn() 创建模块实例时调用。
+ * @param 无。
+ * @return 无。
+ */
 HydroRateControl::HydroRateControl() : ModuleParams(nullptr), ScheduledWorkItem(MODULE_NAME,
 			px4::wq_configurations::rate_ctrl)
 {
 	_loop_perf = perf_alloc(PC_ELAPSED, MODULE_NAME ": cycle");
+	parameters_update();
 }
 
+/**
+ * @brief 释放 HydroRateControl 使用的性能计数器。
+ *
+ * @usage 模块退出或启动失败清理时调用。
+ * @param 无。
+ * @return 无。
+ */
 HydroRateControl::~HydroRateControl()
 {
 	perf_free(_loop_perf);
 }
 
+/**
+ * @brief 注册角速度订阅回调。
+ *
+ * @usage task_spawn() 创建实例后调用，以 vehicle_angular_velocity 更新触发 Run()。
+ * @param 无。
+ * @return true 表示注册成功，false 表示注册失败。
+ */
 bool HydroRateControl::init()
 {
 	// 话题：vehicle_angular_velocity
 	// 来源：陀螺仪/估计器发布的机体系角速度。
 	// 用途：作为本模块的调度触发源，并作为角速度闭环反馈输入。
-	_vehicle_angular_velocity_sub.registerCallback();
+	if (!_vehicle_angular_velocity_sub.registerCallback()) {
+		PX4_ERR("callback registration failed");
+		return false;
+	}
+
 	return true;
 }
 
+/**
+ * @brief 更新三轴角速度控制器参数。
+ *
+ * @usage 构造模块和收到 parameter_update 时调用；按机体系 [roll, pitch, yaw] 顺序装载参数。
+ * @param 无。
+ * @return 0 表示参数已应用。
+ */
 int HydroRateControl::parameters_update()
 {
 	updateParams();
 
-	// 参数：HY_PR_* / HY_RR_* / HY_YR_*
+	// 参数：HY_RR_* / HY_PR_* / HY_YR_*
 	// 来源：PX4参数系统，通常由QGroundControl或参数文件配置。
-	// 用途：设置pitch/roll/yaw三个角速度轴的PID增益；当前实现把PID输出当作物理力矩命令的基础量。
+	// 用途：依次设置 roll/pitch/yaw 三个角速度轴的PID增益，Vector3f三个分量对应机体系x/y/z轴。
 	_rate_control.setPidGains(
-		Vector3f(_param_hy_pr_p.get(), _param_hy_rr_p.get(), _param_hy_yr_p.get()),
-		Vector3f(_param_hy_pr_i.get(), _param_hy_rr_i.get(), _param_hy_yr_i.get()),
-		Vector3f(_param_hy_pr_d.get(), _param_hy_rr_d.get(), _param_hy_yr_d.get())
+		Vector3f(_param_hy_rr_p.get(), _param_hy_pr_p.get(), _param_hy_yr_p.get()),
+		Vector3f(_param_hy_rr_i.get(), _param_hy_pr_i.get(), _param_hy_yr_i.get()),
+		Vector3f(_param_hy_rr_d.get(), _param_hy_pr_d.get(), _param_hy_yr_d.get())
 	);
 
-	// 参数：HY_PR_IMAX / HY_RR_IMAX / HY_YR_IMAX
+	// 参数：HY_RR_IMAX / HY_PR_IMAX / HY_YR_IMAX
 	// 来源：PX4参数系统。
 	// 用途：限制三轴角速度PID积分项，防止长时间误差造成积分饱和。
 	_rate_control.setIntegratorLimit(
-		Vector3f(_param_hy_pr_imax.get(), _param_hy_rr_imax.get(), _param_hy_yr_imax.get())
+		Vector3f(_param_hy_rr_imax.get(), _param_hy_pr_imax.get(), _param_hy_yr_imax.get())
 	);
+
+	// 在 RateControl 外部计算 HY_*_FF 前馈，因此关闭库内部前馈，避免同一项重复叠加。
+	_rate_control.setFeedForwardGain(Vector3f{});
 
 	return 0;
 }
 
+/**
+ * @brief 执行 HydroRateControl 的两模式控制循环。
+ *
+ * @usage 由 vehicle_angular_velocity 回调或20 ms备用调度触发；STAB执行角速度PID，MANUAL映射遥控器，
+ * 其它模式发布零期望力矩。期望力统一由 HydroPositionControl 发布。
+ * @param 无。
+ * @return 无。
+ */
 void HydroRateControl::Run()
 {
-	perf_begin(_loop_perf);
-
 	if (should_exit()) {
 		_vehicle_angular_velocity_sub.unregisterCallback();
 		exit_and_cleanup();
 		return;
 	}
 
-	// 话题：parameter_update
-	// 来源：PX4参数系统 / QGroundControl参数写入。
-	// 用途：参数变化时刷新HY_*增益、限幅和电池补偿开关。
+	perf_begin(_loop_perf);
+
+	// 参数变化时刷新 PID、前馈、Trim 和物理力矩限幅参数。
 	if (_parameter_update_sub.updated()) {
-		parameter_update_s p{};
-		_parameter_update_sub.copy(&p);
+		parameter_update_s parameter_update{};
+		_parameter_update_sub.copy(&parameter_update);
 		parameters_update();
 	}
 
-	// 话题：vehicle_status
-	// 来源：commander。
-	// 用途：读取当前导航状态；MANUAL用于力/力矩手动直通，ACRO/STAB用于角速度闭环。
 	_vehicle_status_sub.update(&_vehicle_status);
+	const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB); ///< 自稳闭环模式。
+	const bool in_manual = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL); ///< 手动模式。
 
-	vehicle_angular_velocity_s ang_vel{};
+	if (in_stab) {
+		// STAB 使用最后一帧 hydro_rates_setpoint；没有新消息时沿用缓存，避免角速度环被设定值频率降频。
+		_rates_sp_sub.update(&_rates_sp);
 
-	// 话题：vehicle_angular_velocity
-	// 来源：传感器/估计器角速度链路。
-	// 用途：提供三轴实际角速度rates，并用timestamp_sample计算控制周期dt。
-	if (!_vehicle_angular_velocity_sub.update(&ang_vel)) {
-		perf_end(_loop_perf);
-		return;
-	}
-
-	const float dt = math::constrain((ang_vel.timestamp_sample - _last_run) * 1e-6f, 0.0002f, 0.02f);
-	_last_run = ang_vel.timestamp_sample;
-
-	// 话题：battery_status
-	// 来源：电池驱动 / power模块。
-	// 用途：读取battery_status.scale；当HY_BAT_SCALE_EN启用时，只对推力命令做电压补偿，不缩放力矩。
-	battery_status_s bat{};
-
-	if (_battery_status_sub.update(&bat)) {
-		// 参数：HY_BAT_SCALE_EN
-		// 来源：PX4参数系统。
-		// 用途：启用/关闭电池电压补偿；补偿因子来自battery_status.scale。
-		if (_param_hy_bat_scale_en.get() && PX4_ISFINITE(bat.scale) && bat.scale > 0.f) {
-			_battery_scale = bat.scale;
-
-		} else {
-			_battery_scale = 1.f;
+		if (_rates_sp.reset_integral) {
+			_rate_control.resetIntegral();
 		}
-	}
 
-	const bool torque_manual_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_RTL);
-	const bool rate_manual_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);
-	const bool stabilized_mode = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
+		if (_vehicle_angular_velocity_sub.update(&_angular_velocity)) {
 
-	if (torque_manual_mode) {
+			DEV_TIMER_StartTimer(&_angular_update_timer, ANGULAR_UPDATE_TIMEOUT_S);
+
+			const float dt = math::constrain((_angular_velocity.timestamp_sample - _last_run) * 1e-6f, 0.002f, 0.04f);
+			_last_run = _angular_velocity.timestamp_sample;
+
+			const Vector3f rates(_angular_velocity.xyz);        ///< 实际机体系角速度，单位 rad/s。
+			const Vector3f rates_sp(_rates_sp.roll, _rates_sp.pitch, _rates_sp.yaw); ///< 目标机体系角速度，单位 rad/s。
+			const Vector3f angular_accel(_angular_velocity.xyz_derivative); ///< D项使用的实际角加速度，单位 rad/s^2。
+			const Vector3f pid_output = _rate_control.update(rates, rates_sp, angular_accel, dt, false);
+			const Vector3f feedforward = Vector3f(_param_hy_rr_ff.get(), _param_hy_pr_ff.get(),
+							      _param_hy_yr_ff.get()).emult(rates_sp) ;
+
+			const float control_tx = math::constrain(pid_output(0) + feedforward(0), -_param_hy_tx_lim.get(),
+						 _param_hy_tx_lim.get());
+			const float control_ty = math::constrain(pid_output(1) + feedforward(1), -_param_hy_ty_lim.get(),
+						 _param_hy_ty_lim.get());
+			const float control_tz = math::constrain(pid_output(2) + feedforward(2), -_param_hy_tz_lim.get(),
+						 _param_hy_tz_lim.get());
+
+			Vector3f control_u{}; ///< 三轴按对称物理限值约束后的控制量。
+
+			if (PX4_ISFINITE(control_tx) && PX4_ISFINITE(control_ty) && PX4_ISFINITE(control_tz)) {
+				control_u = {control_tx, control_ty, control_tz};
+			}
+
+			// 直接读取 Roll、Pitch、Yaw 三轴基础 Trim
+			// 三个参数不是在 hydro_rate_control_params.c 定义的，而是PX4全局参数，定义在 Commander。
+			// 三个参数的默认值均为 0.0，范围 [-0.5, 0.5]，在QGC中属于 Radio Calibration 参数组
+			// 可以在PX4终端查看：param show TRIM_ROLL; param show TRIM_PITCH; param show TRIM_YAW
+			control_u(0) += _param_trim_roll.get() * _param_hy_tx_lim.get();
+			control_u(1) += _param_trim_pitch.get() * _param_hy_ty_lim.get();
+			control_u(2) += _param_trim_yaw.get() * _param_hy_tz_lim.get();
+
+			_hydro_torque_setpoint.xyz[0] = math::constrain(control_u(0), -_param_hy_tx_lim.get(), _param_hy_tx_lim.get());
+			_hydro_torque_setpoint.xyz[1] = math::constrain(control_u(1), -_param_hy_ty_lim.get(), _param_hy_ty_lim.get());
+			_hydro_torque_setpoint.xyz[2] = math::constrain(control_u(2), -_param_hy_tz_lim.get(), _param_hy_tz_lim.get());
+
+			// Roll->Yaw 前馈，用于补偿滚转产生的反向偏航；仍在归一化域内计算和限幅。
+			_hydro_torque_setpoint.xyz[2] = math::constrain(_hydro_torque_setpoint.xyz[2] - _param_hy_rll_to_yaw_ff.get() *
+							_hydro_torque_setpoint.xyz[0], -_param_hy_tz_lim.get(), _param_hy_tz_lim.get());
+
+		}
+
+		if (DEV_TIMER_TimeOut(&_angular_update_timer)) {   // 说明已经没有vehicle_angular_velocity更新了。
+
+			_rate_control.resetIntegral();
+			_hydro_torque_setpoint.xyz[0] = _param_trim_roll.get() * _param_hy_tx_lim.get();
+			_hydro_torque_setpoint.xyz[1] = _param_trim_pitch.get() * _param_hy_ty_lim.get();
+			_hydro_torque_setpoint.xyz[2] = _param_trim_yaw.get() * _param_hy_tz_lim.get();
+		}
+
+	} else if (in_manual) {
+		// MANUAL 不运行PID；切出STAB后持续清积分，保证下一次进入STAB从零积分开始。
+		_rate_control.resetIntegral();
+
 		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
 
-		_hydro_thrust_setpoint = {};
-		_hydro_torque_setpoint = {};
+		_hydro_torque_setpoint.xyz[0] = math::constrain(_manual_control_setpoint.roll, -1.f, 1.f) * _param_hy_tx_lim.get();
+		_hydro_torque_setpoint.xyz[1] = _param_trim_pitch.get() * _param_hy_ty_lim.get();
+		_hydro_torque_setpoint.xyz[2] = math::constrain(_manual_control_setpoint.yaw, -1.f, 1.f) * _param_hy_tz_lim.get();
 
-		const hrt_abstime now = hrt_absolute_time();
-		_hydro_thrust_setpoint.timestamp = now;
-		_hydro_thrust_setpoint.timestamp_sample = ang_vel.timestamp_sample;
-		_hydro_thrust_setpoint.xyz[0] = map_manual_stick_to_output(_manual_control_setpoint.throttle,
-						_param_hy_fx_min.get(), _param_hy_fx_max.get());
-		_hydro_thrust_setpoint.xyz[1] = 0.f;
-		_hydro_thrust_setpoint.xyz[2] = map_manual_stick_to_output(_manual_control_setpoint.pitch,
-						_param_hy_fz_min.get(), _param_hy_fz_max.get());
-
-		Vector3f thrust_sp(_hydro_thrust_setpoint.xyz);
-		thrust_sp *= _battery_scale;
-		_hydro_thrust_setpoint.xyz[0] = thrust_sp(0);
-		_hydro_thrust_setpoint.xyz[1] = thrust_sp(1);
-		_hydro_thrust_setpoint.xyz[2] = thrust_sp(2);
-
-		_hydro_torque_setpoint.timestamp = now;
-		_hydro_torque_setpoint.timestamp_sample = ang_vel.timestamp_sample;
-		_hydro_torque_setpoint.xyz[0] = map_manual_stick_to_output(_manual_control_setpoint.roll,
-						_param_hy_tx_min.get(), _param_hy_tx_max.get());
-		_hydro_torque_setpoint.xyz[1] = 0.f;
-		_hydro_torque_setpoint.xyz[2] = map_manual_stick_to_output(_manual_control_setpoint.yaw,
-						_param_hy_tz_min.get(), _param_hy_tz_max.get());
-
-		_hydro_thrust_setpoint_pub.publish(_hydro_thrust_setpoint);
-		_hydro_torque_setpoint_pub.publish(_hydro_torque_setpoint);
-		perf_end(_loop_perf);
-		return;
-	}
-
-	if (!rate_manual_mode && !stabilized_mode) {
-		perf_end(_loop_perf);
-		return;
-	}
-
-	// 话题：hydro_rates_setpoint
-	// 来源：hydro_att_control发布的机体系目标角速度和推力前馈。
-	// 用途：ACRO/STAB下roll/pitch/yaw作为角速度闭环目标；STAB下thrust_body作为物理推力前馈传递给HydroAllocator。
-	if (!_rates_sp_sub.update(&_rates_sp)) {
-		// no new setpoint
-		perf_end(_loop_perf);
-		return;
-	}
-
-	if (_rates_sp.reset_integral) {
+	} else {
+		// 除 STAB/MANUAL 外不允许产生期望力矩，零初始化消息会覆盖下游缓存。
 		_rate_control.resetIntegral();
+		_hydro_torque_setpoint.xyz[0] = _param_trim_roll.get() * _param_hy_tx_lim.get();
+		_hydro_torque_setpoint.xyz[1] = _param_trim_pitch.get() * _param_hy_ty_lim.get();
+		_hydro_torque_setpoint.xyz[2] = _param_trim_yaw.get() * _param_hy_tz_lim.get();
 	}
 
-	const Vector3f rates(ang_vel.xyz);
-	const Vector3f rates_sp(_rates_sp.roll, _rates_sp.pitch, _rates_sp.yaw);
-
-	// PX4 RateControl returns normalized torque by design; here we treat it as our torque command and limit it
-	const Vector3f angular_accel{};
-	const bool landed = false;
-	Vector3f torque_sp = _rate_control.update(rates, rates_sp, angular_accel, dt, landed);
-
-	// 参数：HY_RT_TX_MIN/MAX、HY_RT_TY_MIN/MAX、HY_RT_TZ_MIN/MAX
-	// 来源：PX4参数系统。
-	// 用途：把角速度PID输出限制为HydroAllocator可消费的物理力矩范围，单位N*m。
-	torque_sp(0) = math::constrain(torque_sp(0), _param_hy_tx_min.get(), _param_hy_tx_max.get());
-	torque_sp(1) = math::constrain(torque_sp(1), _param_hy_ty_min.get(), _param_hy_ty_max.get());
-	torque_sp(2) = math::constrain(torque_sp(2), _param_hy_tz_min.get(), _param_hy_tz_max.get());
-
-	_hydro_torque_setpoint.timestamp = hrt_absolute_time();
-	_hydro_torque_setpoint.xyz[0] = torque_sp(0);
-	_hydro_torque_setpoint.xyz[1] = torque_sp(1);
-	_hydro_torque_setpoint.xyz[2] = torque_sp(2);
-
-	// 参数：HY_RT_FX_MIN/MAX、HY_RT_FY_MIN/MAX、HY_RT_FZ_MIN/MAX
-	// 来源：PX4参数系统。
-	// 用途：限制hydro_rates_setpoint.thrust_body透传出来的物理推力范围，单位N。
-	Vector3f thrust_sp(_rates_sp.thrust_body);
-
-	if (rate_manual_mode) {
-		thrust_sp.zero();
-	}
-
-	thrust_sp(0) = math::constrain(thrust_sp(0), _param_hy_fx_min.get(), _param_hy_fx_max.get());
-	thrust_sp(1) = math::constrain(thrust_sp(1), _param_hy_fy_min.get(), _param_hy_fy_max.get());
-	thrust_sp(2) = math::constrain(thrust_sp(2), _param_hy_fz_min.get(), _param_hy_fz_max.get());
-
-	thrust_sp *= _battery_scale;
-
-	_hydro_thrust_setpoint.timestamp = _hydro_torque_setpoint.timestamp;
-	_hydro_thrust_setpoint.xyz[0] = thrust_sp(0);
-	_hydro_thrust_setpoint.xyz[1] = thrust_sp(1);
-	_hydro_thrust_setpoint.xyz[2] = thrust_sp(2);
-
-	// 话题：hydro_torque_setpoint
-	// 来源：本模块发布。
-	// 用途：向HydroAllocator发送三轴物理力矩命令[roll, pitch, yaw]，单位N*m。
+	const hrt_abstime now = hrt_absolute_time();
+	_hydro_torque_setpoint.timestamp = now;
+	_hydro_torque_setpoint.timestamp_sample = DEV_TIMER_TimeOut(&_angular_update_timer) ? now :
+			_angular_velocity.timestamp_sample;
 	_hydro_torque_setpoint_pub.publish(_hydro_torque_setpoint);
 
-	// 话题：hydro_thrust_setpoint
-	// 来源：本模块发布。
-	// 用途：向HydroAllocator发送三轴物理推力命令[Fx, Fy, Fz]，单位N。
-	_hydro_thrust_setpoint_pub.publish(_hydro_thrust_setpoint);
-
+	ScheduleDelayed(20_ms);  // 仅作为超时检查和 MANUAL/模式处理的备用调度
 	perf_end(_loop_perf);
 }
 
+/**
+ * @brief 创建并启动 HydroRateControl 模块实例。
+ *
+ * @usage PX4 shell执行 `hydro_rate_control start` 时由 ModuleBase 调用。
+ * @param argc 命令行参数数量。
+ * @param argv 命令行参数数组。
+ * @return PX4_OK 表示启动成功，PX4_ERROR 表示创建或初始化失败。
+ */
 int HydroRateControl::task_spawn(int argc, char *argv[])
 {
 	HydroRateControl *instance = new HydroRateControl();
@@ -275,11 +263,26 @@ int HydroRateControl::task_spawn(int argc, char *argv[])
 	return PX4_ERROR;
 }
 
+/**
+ * @brief 处理 HydroRateControl 自定义命令。
+ *
+ * @usage 当前没有自定义命令，收到未知命令时打印模块用法。
+ * @param argc 命令行参数数量。
+ * @param argv 命令行参数数组。
+ * @return print_usage() 的返回值。
+ */
 int HydroRateControl::custom_command(int argc, char *argv[])
 {
 	return print_usage("unknown command");
 }
 
+/**
+ * @brief 打印 HydroRateControl 模块说明和命令用法。
+ *
+ * @usage help、未知命令或启动失败时调用。
+ * @param reason 可选错误原因；非空时先输出警告。
+ * @return 0。
+ */
 int HydroRateControl::print_usage(const char *reason)
 {
 	if (reason) {
@@ -288,7 +291,11 @@ int HydroRateControl::print_usage(const char *reason)
 
 	PRINT_MODULE_DESCRIPTION(
 		R"DESCR_STR(
-MRES Hydro rate controller: MANUAL maps sticks directly to force/torque setpoints; ACRO/STAB consumes hydro_rates_setpoint and outputs torque setpoints.
+MRES Hydro rate controller:
+- STAB consumes hydro_rates_setpoint and runs the angular-rate PID controller.
+- MANUAL maps RC sticks directly to physical torque setpoints.
+- Other navigation states publish zero torque setpoints.
+- HydroPositionControl is the only hydro_thrust_setpoint publisher.
 )DESCR_STR");
 
 	PRINT_MODULE_USAGE_NAME("hydro_rate_control", "controller");
@@ -298,6 +305,14 @@ MRES Hydro rate controller: MANUAL maps sticks directly to force/torque setpoint
 	return 0;
 }
 
+/**
+ * @brief HydroRateControl 模块的 C 链接入口。
+ *
+ * @usage PX4模块加载器调用后转交 ModuleBase::main() 处理 start/stop/status。
+ * @param argc 命令行参数数量。
+ * @param argv 命令行参数数组。
+ * @return ModuleBase::main() 的返回值。
+ */
 extern "C" __EXPORT int hydro_rate_control_main(int argc, char *argv[])
 {
 	return HydroRateControl::main(argc, argv);

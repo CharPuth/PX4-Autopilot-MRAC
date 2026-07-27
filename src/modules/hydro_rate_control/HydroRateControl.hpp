@@ -34,7 +34,7 @@
 #pragma once
 
 #include <lib/rate_control/rate_control.hpp>
-
+#include <lib/algorithm/timer.h>
 #include <drivers/drv_hrt.h>
 #include <lib/mathlib/mathlib.h>
 #include <lib/perf/perf_counter.h>
@@ -45,13 +45,11 @@
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
 #include <uORB/SubscriptionCallback.hpp>
-#include <uORB/topics/battery_status.h>
 #include <uORB/topics/manual_control_setpoint.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/vehicle_angular_velocity.h>
 #include <uORB/topics/vehicle_rates_setpoint.h>
 #include <uORB/topics/vehicle_status.h>
-#include <uORB/topics/vehicle_thrust_setpoint.h>
 #include <uORB/topics/vehicle_torque_setpoint.h>
 
 using namespace time_literals;
@@ -74,30 +72,24 @@ private:
 	uORB::SubscriptionCallbackWorkItem _vehicle_angular_velocity_sub{this, ORB_ID(vehicle_angular_velocity)};
 	uORB::SubscriptionInterval _parameter_update_sub{ORB_ID(parameter_update), 1_s};
 
-	uORB::Subscription _battery_status_sub{ORB_ID(battery_status)};
 	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
 	uORB::Subscription _rates_sp_sub{ORB_ID(hydro_rates_setpoint)};
 	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)};
 
 	uORB::Publication<vehicle_torque_setpoint_s> _hydro_torque_setpoint_pub{ORB_ID(hydro_torque_setpoint)};
-	uORB::Publication<vehicle_thrust_setpoint_s> _hydro_thrust_setpoint_pub{ORB_ID(hydro_thrust_setpoint)};
 
 	vehicle_rates_setpoint_s _rates_sp{};
 	manual_control_setpoint_s _manual_control_setpoint{};
 	vehicle_status_s _vehicle_status{};
+	vehicle_angular_velocity_s _angular_velocity{};
 
-	vehicle_thrust_setpoint_s _hydro_thrust_setpoint{};
 	vehicle_torque_setpoint_s _hydro_torque_setpoint{};
 
+	DEV_TIMER_t _angular_update_timer{};
 	perf_counter_t _loop_perf;
 	hrt_abstime _last_run{0};
 
-	float _battery_scale{1.0f};
-
 	DEFINE_PARAMETERS(
-		// keep battery scaling
-		(ParamBool<px4::params::HY_BAT_SCALE_EN>) _param_hy_bat_scale_en,
-
 		// rate pid (treat as physical torque controller)
 		(ParamFloat<px4::params::HY_PR_P>) _param_hy_pr_p,
 		(ParamFloat<px4::params::HY_PR_I>) _param_hy_pr_i,
@@ -114,20 +106,21 @@ private:
 		(ParamFloat<px4::params::HY_YR_D>) _param_hy_yr_d,
 		(ParamFloat<px4::params::HY_YR_IMAX>) _param_hy_yr_imax,
 
-		// physical output limits (rate-only, avoid clashes with other modules)
-		(ParamFloat<px4::params::HY_RT_FX_MIN>) _param_hy_fx_min,
-		(ParamFloat<px4::params::HY_RT_FX_MAX>) _param_hy_fx_max,
-		(ParamFloat<px4::params::HY_RT_FY_MIN>) _param_hy_fy_min,
-		(ParamFloat<px4::params::HY_RT_FY_MAX>) _param_hy_fy_max,
-		(ParamFloat<px4::params::HY_RT_FZ_MIN>) _param_hy_fz_min,
-		(ParamFloat<px4::params::HY_RT_FZ_MAX>) _param_hy_fz_max,
+		// 上传版在 RateControl 外部叠加的角速度前馈增益。
+		(ParamFloat<px4::params::HY_RR_FF>) _param_hy_rr_ff,
+		(ParamFloat<px4::params::HY_PR_FF>) _param_hy_pr_ff,
+		(ParamFloat<px4::params::HY_YR_FF>) _param_hy_yr_ff,
 
-		(ParamFloat<px4::params::HY_RT_TX_MIN>) _param_hy_tx_min,
-		(ParamFloat<px4::params::HY_RT_TX_MAX>) _param_hy_tx_max,
-		(ParamFloat<px4::params::HY_RT_TY_MIN>) _param_hy_ty_min,
-		(ParamFloat<px4::params::HY_RT_TY_MAX>) _param_hy_ty_max,
-		(ParamFloat<px4::params::HY_RT_TZ_MIN>) _param_hy_tz_min,
-		(ParamFloat<px4::params::HY_RT_TZ_MAX>) _param_hy_tz_max
+		// 三轴基础 Trim 使用 PX4 全局参数，不再保留未接入控制计算的空速调度参数。
+		(ParamFloat<px4::params::TRIM_ROLL>) _param_trim_roll,
+		(ParamFloat<px4::params::TRIM_PITCH>) _param_trim_pitch,
+		(ParamFloat<px4::params::TRIM_YAW>) _param_trim_yaw,
+		(ParamFloat<px4::params::HY_RLL_TO_YAW_FF>) _param_hy_rll_to_yaw_ff,
+
+		// HydroAllocator 使用的三轴对称物理力矩绝对限值，单位 N*m。
+		(ParamFloat<px4::params::HY_RT_TX_LIM>) _param_hy_tx_lim,
+		(ParamFloat<px4::params::HY_RT_TY_LIM>) _param_hy_ty_lim,
+		(ParamFloat<px4::params::HY_RT_TZ_LIM>) _param_hy_tz_lim
 	)
 
 	RateControl _rate_control;

@@ -33,7 +33,8 @@
 
 px4_add_library(algorithm velocityCalc.cpp
                           Kalman.cpp
-                          AllocationResidual.cpp
                           SpeedMRAC.cpp
                           DepthMRAC.cpp
+                          SimplePID.cpp
+			  timer.cpp
 		)

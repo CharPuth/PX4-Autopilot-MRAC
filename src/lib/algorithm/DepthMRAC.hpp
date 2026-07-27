@@ -2,22 +2,8 @@
 
 #include <matrix/math.hpp>
 #include <mathlib/mathlib.h>
+#include <drivers/drv_hrt.h>
 #include <cmath>
-
-// ==========================================
-// 结构体：传递物理和自适应参数
-// ==========================================
-struct MAVParams {
-	float m{1.f};            // 潜艇等效质量 (kg)
-	float G_bar{0.f};        // 净重力/配平重量 (N)
-	float T_max{50.f};       // 最大推力 (如果需要)
-
-	float rho{1000.f};
-	float wing_kl{5.f};
-	float alt_speed{1.f};
-	float rt_max_thrust{30.f};
-	float th_max_gain{2.f};
-};
 
 struct DepthAdpParams {
 	float omega{2.f};   // 二阶参考模型自然频率
@@ -31,11 +17,8 @@ struct DepthAdpParams {
 	float h_err_deadzone{0.01f}; // 误差死区
 	float h_residual_deadzone{0.f}; // 残差门控死区（当前使用 alloc.residual_deadzone）
 	float h_residual_max{20.f}; // 残差幅值限幅
-	float h_PCH_gain{1.f}; // PCH 增益
-	float h_pch_error_deadzone{0.02f}; // PCH 门控死区
 	float h_large_residual_threshold{5.f}; // 大残差冻结阈值
 	float h_adaptive_enable{1.f}; // 自适应使能(0/1)
-	float h_reset_on_ref_change{0.f}; // 参考变化时重置(0/1)
 	float freeze_adaptation_on_large_residual{1.f}; // 大残差冻结(0/1)
 };
 
@@ -49,16 +32,31 @@ public:
 	~DepthMRAC() = default;
 
 	/**
+	 * @brief 重置深度 MRAC 中会随时间演化的内部状态。
+	 *
+	 * @param h 当前深度，单位 m，用于设置参考模型位置初值。
+	 * @param nu_h 当前深度变化率，单位 m/s，用于设置参考模型速度初值。
+	 * @param r_h 当前深度参考值，单位 m，用于初始化参考值缓存。
+	 * @param G_bar 净重力/配平重量，单位 N，用于设置常值不确定项初值。
+	 * @return 无。
+	 * @usage 控制中断后的第一个有效控制周期调用，调用后可立即执行 update()。
+	 *
+	 * 只清理参考模型、自适应参数、时间基准和参考值缓存，不修改外部传入的物理参数或控制器配置。
+	 */
+	void reset(float h, float nu_h, float r_h, float G_bar);
+
+	/**
 	 * @brief 计算基线控制器输出 (Baseline Controller)
 	 * @param h    当前深度 (m)
 	 * @param nu_h 当前深度变化率/垂向速度 (m/s)
 	 * @param r_h  参考模型目标深度 (m)
-	 * @param mav  物理参数
+	 * @param m    潜航器等效质量 (kg)
 	 * @param adp  自适应参数
 	 * @return     基线控制器输出推力 Fb (N)
+	 * @usage HydroPositionControl 在深度 MRAC 更新前调用，计算基线控制力。
 	 */
 	float compute_baseline(float h, float nu_h, float r_h,
-			       const MAVParams &mav, const DepthAdpParams &adp) const;
+			       float m, const DepthAdpParams &adp) const;
 
 	/**
 	 * @brief 深度通道自适应控制主更新函数
@@ -69,21 +67,23 @@ public:
 	 * @param nu_h 实际深度变化率 (m/s)
 	 * @param Fb   基线控制器输出 (N)
 	 * @param r_h  参考模型目标深度 (m)
-	 * @param dt   控制周期 (s)
+	 * @param m 潜航器等效质量 (kg)
+	 * @param G_bar 净重力/配平重量 (N)，内部重置时用于初始化常值不确定项。
+	 * @param adp  深度通道自适应参数
 	 * @param Fz_min 输出下限 (N)
 	 * @param Fz_max 输出上限 (N)
+	 * @param Delta_Fz 分配残差，符号为 command - actual，单位 N
 	 * @return     限幅后的最终 Z 轴推力指令 Fz_cmd
+	 * @usage HydroPositionControl 在状态有效时调用；函数内部维护参考模型和自适应参数。
 	 */
-	float update(float u, float w, float q, float h, float nu_h, float Fb, float r_h, float dt,
-		     const MAVParams &mav, const DepthAdpParams &adp,
-		     float Fz_min, float Fz_max, float Delta_Fz_pch = 0.0f);
-
-	// 获取内部状态供 uORB 日志记录
-	matrix::Vector<float, 2> get_xm() const { return _xm; }
-	matrix::Vector<float, 6> get_theta_hat() const { return _theta_hat; }
+	float update(float u, float w, float q, float h, float nu_h, float Fb, float r_h,
+		     float m, float G_bar, const DepthAdpParams &adp,
+		     float Fz_min, float Fz_max, float Delta_Fz = 0.0f);
 
 private:
-	bool _is_initialized;
+	bool _is_initialized{false};   // 标记是否初始化
+	float _dt{0.f};                // 两次控制器运行的时间间隔(s)
+	hrt_abstime _last_time_us{0};  // 上次控制器运行的 HRT 时间戳(us)，用整数避免长时运行精度下降
 	// 持久化变量 (persistent)
 	matrix::Vector<float, 6> _theta_hat;
 	matrix::Vector<float, 2> _xm;  // 二维状态: [h_m; nu_h_m]
