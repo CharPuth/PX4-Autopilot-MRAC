@@ -399,6 +399,7 @@ ControlAllocator::Run()
 			_timestamp_sample = vehicle_thrust_setpoint.timestamp_sample;
 		}
 	}
+
 	// PX4_INFO("_thrust_torque_sp: %f %f %f %f %f %f", (double)_thrust_sp(0), (double)_thrust_sp(1), (double)_thrust_sp(2), (double)_torque_sp(0), (double)_torque_sp(1), (double)_torque_sp(2));
 
 	if (do_update) {
@@ -690,50 +691,51 @@ ControlAllocator::publish_actuator_controls()
 	// 螺旋桨启用/禁用功能
 	bool enable_propeller = false;
 	float prop_aux;
+
 	switch (_param_hy_prop_aux.get()) {
-		case 0:
+	case 0:
 		prop_aux = 0;
 		break;
 
-		case 1:
+	case 1:
 		prop_aux = _manual_control_setpoint.aux1;
 		break;
 
-		case 2:
+	case 2:
 		prop_aux = _manual_control_setpoint.aux2;
 		break;
 
-		case 3:
+	case 3:
 		prop_aux = _manual_control_setpoint.aux3;
 		break;
 
-		case 4:
+	case 4:
 		prop_aux = _manual_control_setpoint.aux4;
 		break;
 
-		case 5:
+	case 5:
 		prop_aux = _manual_control_setpoint.aux5;
 		break;
 
-		case 6:
+	case 6:
 		prop_aux = _manual_control_setpoint.aux6;
 		break;
 
-		case 7:
+	case 7:
 		prop_aux = -1.0f;
 		break;
 
-		case 8:
+	case 8:
 		prop_aux = 1.0f;
 		break;
 
-		default:
+	default:
 		prop_aux = 0;
 	}
+
 	prop_aux *= _param_hy_prop_auxgain.get();
 
-	if(prop_aux > _param_hy_prop_thr.get())
-	{
+	if (prop_aux > _param_hy_prop_thr.get()) {
 		enable_propeller = true;
 	}
 
@@ -742,50 +744,51 @@ ControlAllocator::publish_actuator_controls()
 	// 副翼启用/禁用功能
 	bool enable_aileron = false;
 	float aile_aux;
+
 	switch (_param_hy_aile_aux.get()) {
-		case 0:
+	case 0:
 		aile_aux = 0;
 		break;
 
-		case 1:
+	case 1:
 		aile_aux = _manual_control_setpoint.aux1;
 		break;
 
-		case 2:
+	case 2:
 		aile_aux = _manual_control_setpoint.aux2;
 		break;
 
-		case 3:
+	case 3:
 		aile_aux = _manual_control_setpoint.aux3;
 		break;
 
-		case 4:
+	case 4:
 		aile_aux = _manual_control_setpoint.aux4;
 		break;
 
-		case 5:
+	case 5:
 		aile_aux = _manual_control_setpoint.aux5;
 		break;
 
-		case 6:
+	case 6:
 		aile_aux = _manual_control_setpoint.aux6;
 		break;
 
-		case 7:
+	case 7:
 		aile_aux = -1.0f;
 		break;
 
-		case 8:
+	case 8:
 		aile_aux = 1.0f;
 		break;
 
-		default:
+	default:
 		aile_aux = 0;
 	}
+
 	aile_aux *= _param_hy_aile_auxgain.get();
 
-	if(aile_aux > _param_hy_aile_thr.get())
-	{
+	if (aile_aux > _param_hy_aile_thr.get()) {
 		enable_aileron = true;
 	}
 
@@ -801,26 +804,24 @@ ControlAllocator::publish_actuator_controls()
 		actuator_sp += _hydro_motors.control[motors_idx];// 加上hydro_allocator的输出
 
 		//螺旋桨禁用
-		if(!enable_propeller && motors_idx == prop_idx-1){
+		if (!enable_propeller && motors_idx == prop_idx - 1) {
 			actuator_sp = 0;
 		}
 
-		if(PX4_ISFINITE(actuator_sp))
-		{
+		if (PX4_ISFINITE(actuator_sp)) {
 			actuator_sp = math::constrain(actuator_sp, -1.0f, 1.0f);
-			if(actuator_sp < 0.02f && actuator_sp > -0.02f)
-			{
+
+			if (actuator_sp < 0.02f && actuator_sp > -0.02f) {
 				actuator_motors.control[motors_idx] = NAN;
-			}
-			else
-			{
+
+			} else {
 				actuator_motors.control[motors_idx] = actuator_sp;
 			}
-		}
-		else
-		{
+
+		} else {
 			actuator_motors.control[motors_idx] = NAN;
 		}
+
 		// stopped motors用于在杆量小于2%时关闭电机，避免遥控器误差造成的影响，但在这里会错误地关闭水翼电机，所以把stopMaskedMotorsWithZeroThrust函数中的内容移到这里，取代原来的功能
 		// if (stopped_motors & (1u << motors_idx)) {
 		// 	actuator_motors.control[motors_idx] = NAN;
@@ -846,7 +847,7 @@ ControlAllocator::publish_actuator_controls()
 			actuator_sp += _hydro_servos.control[servos_idx];// 加上hydro_allocator的输出
 
 			//副翼禁用
-			if(!enable_aileron && (servos_idx == aile_0_idx-1 || servos_idx == aile_1_idx-1)){
+			if (!enable_aileron && (servos_idx == aile_0_idx - 1 || servos_idx == aile_1_idx - 1)) {
 				actuator_sp = 0;
 			}
 
@@ -863,6 +864,7 @@ ControlAllocator::publish_actuator_controls()
 
 		_actuator_servos_pub.publish(actuator_servos);
 	}
+
 	// PX4_INFO("actuator_servos: %f %f %f %f %f %f %f %f", (double)actuator_servos.control[0], (double)actuator_servos.control[1], (double)actuator_servos.control[2], (double)actuator_servos.control[3],
 	// 			(double)actuator_servos.control[4], (double)actuator_servos.control[5], (double)actuator_servos.control[6], (double)actuator_servos.control[7]);
 }

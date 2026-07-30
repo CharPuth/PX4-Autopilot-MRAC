@@ -120,6 +120,12 @@ public:
 	bool init();
 
 private:
+	enum class AllocationMode : int32_t {
+		Legacy = 0, ///< 现有的虚拟力闭式拆分加左右两侧二维 LM。
+		Joint = 1,  ///< gamma1/T1/gamma2/T2 四维联合有约束 LM。
+		Manual = 2 ///< 遥控器直接映射到水下执行器。
+	};
+
 	/**
 	 * @brief 控制分配主循环。
 	 *
@@ -138,6 +144,20 @@ private:
 		float Fz;       ///< 单侧优化目标垂向力，单位 N。
 	};
 	NfParams _nf_params; ///< 当前单侧非线性优化器使用的参数缓存。
+
+	struct AutomaticAllocationInput {
+		Vector4f target{}; ///< 联合目标 [模型坐标Fx, 模型坐标Fz, roll力矩L, yaw力矩N]。
+		float theta{0.f}; ///< 当前机体俯仰角，单位 rad。
+		float v2{0.f}; ///< 水翼来流速度平方，单位 (m/s)^2。
+		float thrust_limit{0.f}; ///< 当前油门允许的单推进器推力上限，单位 N。
+	};
+
+	struct AutomaticAllocationResult {
+		float gamma[2] {}; ///< 左右水翼物理偏角，单位 rad。
+		float thrust[2] {}; ///< 左右推进器物理推力，单位 N。
+		float residual_model_fx{0.f}; ///< 模型坐标系 Fx 残差，符号为 command-actual，单位 N。
+		float residual_model_fz{0.f}; ///< 模型坐标系 Fz 残差，符号为 command-actual，单位 N。
+	};
 
 	/**
 	 * @brief 计算单侧非线性优化残差。
@@ -168,6 +188,93 @@ private:
 	 * @return 二维残差向量，residual(0)=目标Fx-实际Fx，residual(1)=目标Fz-实际Fz。
 	 */
 	Vector2f optim(float x_array[2], NfParams p);
+
+	/**
+	 * @brief 执行模式0的现有控制分配方法。
+	 *
+	 * @usage Run() 在 HY_ALLOCATE_MODE=0 时调用；保持原有闭式虚拟力拆分和左右两次二维 LM 的计算路径。
+	 * @param input 自动分配公共输入，包含四轴目标、姿态、速度和推力上限。
+	 * @return 左右水翼角、推进器推力以及模型坐标系 Fx/Fz 残差。
+	 */
+	AutomaticAllocationResult allocate_legacy(const AutomaticAllocationInput &input);
+
+	/**
+	 * @brief 执行模式1的四维联合有约束控制分配。
+	 *
+	 * @usage Run() 在 HY_ALLOCATE_MODE=1 时调用；联合求解 [gamma1,T1,gamma2,T2]，不调用模式0的二维 LM。
+	 * @param input 自动分配公共输入，包含四轴目标、姿态、速度和当前推力上限。
+	 * @return 左右水翼角、推进器推力以及模型坐标系 Fx/Fz 残差。
+	 */
+	AutomaticAllocationResult allocate_joint(const AutomaticAllocationInput &input);
+
+	/**
+	 * @brief 计算四维变量产生的 [Fx,Fz,L,N] 及其解析雅可比。
+	 *
+	 * @usage allocate_joint() 每次 LM 迭代调用；jacobian_output 为空时只计算实际输出。
+	 * @param x 四维物理执行器变量 [gamma1,T1,gamma2,T2]。
+	 * @param input 当前联合分配输入和模型工作点。
+	 * @param output 输出参数，返回模型实际产生的 [Fx,Fz,L,N]。
+	 * @param jacobian_output 可选输出参数，返回 actual output 对 x 的 4x4 雅可比。
+	 * @return 无。
+	 */
+	void evaluate_joint_model(const Vector4f &x, const AutomaticAllocationInput &input, Vector4f &output,
+				  SquareMatrix<float, 4> *jacobian_output);
+
+	/**
+	 * @brief 计算归一化联合残差及其解析雅可比。
+	 *
+	 * @usage allocate_joint() 构造 LM 代价、梯度和近似海森矩阵时调用。
+	 * @param x 四维物理执行器变量 [gamma1,T1,gamma2,T2]。
+	 * @param input 当前联合分配输入和模型工作点。
+	 * @param residual_scale 各输出轴的物理归一化尺度 [N,N,Nm,Nm]。
+	 * @param jacobian_residual 可选输出参数，返回 residual 对物理变量 x 的 4x4 雅可比。
+	 * @return 归一化残差 (target-actual)/scale。
+	 */
+	Vector4f calculate_joint_residual(const Vector4f &x, const AutomaticAllocationInput &input,
+					  const Vector4f &residual_scale, SquareMatrix<float, 4> *jacobian_residual);
+
+	/**
+	 * @brief 为四维联合求解构造非零、物理可解释的初值。
+	 *
+	 * @usage 第一次进入模式1或上一帧联合解失效时调用；先闭式拆分侧向 Fx/Fz，再转换为水翼角和推力初值。
+	 * @param input 当前联合分配输入。
+	 * @param wing_limit 当前允许的单侧水翼绝对角度上限，单位 rad。
+	 * @return 受约束的物理初值 [gamma1,T1,gamma2,T2]。
+	 */
+	Vector4f initialize_joint_solution(const AutomaticAllocationInput &input, float wing_limit);
+
+	/**
+	 * @brief 将四维联合变量投影到当前执行器盒约束内。
+	 *
+	 * @usage 联合求解初始化和每次候选步计算后调用，保证评估点始终满足舵角和推力边界。
+	 * @param x 输入/输出四维物理执行器变量 [gamma1,T1,gamma2,T2]。
+	 * @param wing_limit 单侧水翼绝对角度上限，单位 rad。
+	 * @param thrust_limit 单推进器推力上限，单位 N。
+	 * @return 无。
+	 */
+	void constrain_joint_solution(Vector4f &x, float wing_limit, float thrust_limit);
+
+	/**
+	 * @brief 计算四轴联合残差的物理归一化尺度。
+	 *
+	 * @usage allocate_joint() 每轮求解开始时调用；避免 N 与 Nm 直接混入同一个平方和。
+	 * @param input 当前联合分配输入；函数使用当前执行器力臂和最大推力估算各轴能力。
+	 * @return [Fx,Fz,L,N] 对应的正数尺度，单位分别为 [N,N,Nm,Nm]。
+	 */
+	Vector4f calculate_joint_residual_scale(const AutomaticAllocationInput &input);
+
+	/**
+	 * @brief 根据 pitch 力矩目标和尾翼局部速度计算安全的归一化尾翼指令。
+	 *
+	 * @usage Run() 的自动分配路径调用；速度消息过期、速度低于门槛或模型参数无效时返回 Hydro 尾翼增量 0。
+	 * @param pitch_torque_cmd 期望 pitch 力矩，单位 N*m。
+	 * @param speed_squared 尾翼模型使用的局部速度平方，单位 (m/s)^2。
+	 * @param velocity_timestamp hydro_velocity 消息发布时间，单位 us。
+	 * @param now 当前系统时间，单位 us。
+	 * @return actuator_servos 使用的归一化尾翼输出，范围 [-1,1]。
+	 */
+	float calculate_tail_servo(float pitch_torque_cmd, float speed_squared, hrt_abstime velocity_timestamp,
+				   hrt_abstime now);
 
 	/**
 	 * @brief 根据执行器变量计算单侧实际可实现的 Fx/Fz。
@@ -207,7 +314,10 @@ private:
 	uORB::Publication<hydro_allocation_residual_s>	_hydro_allocation_residual_pub{ORB_ID(hydro_allocation_residual)}; ///< Fx/Fz分配残差发布器，供hydro_pos_control消费。
 
 	perf_counter_t _loop_perf; ///< Run() 执行耗时性能计数器。
+
 	hrt_abstime _last_allocation_warn{0}; ///< 上一次分配矩阵奇异告警时间，用于限频打印。
+	Vector4f _joint_solution{}; ///< 模式1上一帧物理解 [gamma1,T1,gamma2,T2]，用于联合求解热启动。
+	bool _joint_solution_valid{false}; ///< true 表示 _joint_solution 可作为下一帧联合求解初值。
 
 	/**
 	 * @brief 更新 PX4 参数和多实例水下执行器参数缓存。
@@ -220,14 +330,14 @@ private:
 
 	struct ParamHandles {
 		param_t hy_rt_idx[2]; ///< HY_RT*_IDX 推进器输出通道参数句柄。
-		param_t hy_sv_idx[2]; ///< HY_SV*_IDX 舵机输出通道参数句柄。
+		param_t hy_sv_idx[3]; ///< HY_SV*_IDX 舵机输出通道参数句柄。
 		param_t hy_vzrt_rol_r[2]; ///< HY_VZRT*_ROL_R 垂向力到 roll 力臂参数句柄。
 		param_t hy_vxrt_yaw_r[2]; ///< HY_VXRT*_YAW_R 纵向力到 yaw 力臂参数句柄。
 	};
 
 	struct Params {
 		int32_t hy_rt_idx[2]; ///< 左右推进器 actuator_motors 1-based 通道号。
-		int32_t hy_sv_idx[2]; ///< 左右水翼舵机 actuator_servos 1-based 通道号。
+		int32_t hy_sv_idx[3]; ///< 左水翼、右水翼和尾翼舵机 actuator_servos 1-based 通道号。
 		float hy_vzrt_rol_r[2]; ///< 垂向力产生 roll 力矩的左右力臂。
 		float hy_vxrt_yaw_r[2]; ///< 纵向力产生 yaw 力矩的左右力臂。
 	};
@@ -237,7 +347,7 @@ private:
 
 	DEFINE_PARAMETERS(
 		(ParamInt<px4::params::HY_ALLOCATE_MODE>)
-		_param_hy_allocate_mode, ///< 分配方式：0 正常物理分配，1 遥控器直接映射到执行器。
+		_param_hy_allocate_mode, ///< 分配方式：0 现有分配，1 四维联合求解，2 遥控器直接映射。
 		(ParamFloat<px4::params::HY_MAX_THRUST>) _param_hy_max_thrust, ///< 推进器最大推力，单位 N。
 		(ParamFloat<px4::params::HY_WATER_RHO>)
 		_param_hy_water_rho, ///< 水密度，单位 kg/m^3，用于水翼动压计算。
@@ -245,6 +355,11 @@ private:
 		(ParamFloat<px4::params::HY_WING_LIM_A>) _param_hy_wing_lim_a, ///< 水翼偏角限幅，单位 rad。
 		(ParamFloat<px4::params::HY_WING_KL>) _param_hy_wing_kl, ///< 水翼升力系数。
 		(ParamFloat<px4::params::HY_WING_CD>) _param_hy_wing_cd, ///< 水翼水动力阻力模型中的常数项。
-		(ParamFloat<px4::params::HY_WING_KD>) _param_hy_wing_kd ///< 水翼阻力系数。
+		(ParamFloat<px4::params::HY_WING_KD>) _param_hy_wing_kd, ///< 水翼阻力系数。
+
+		(ParamFloat<px4::params::HY_TAIL_MAX_A>) _param_hy_tail_max_a, ///< 尾翼最大偏角，单位 rad。
+		(ParamFloat<px4::params::HY_PIT_TQ2ACT>) _param_hy_pit_tq2act, ///< 尾翼 pitch 力矩效率系数。
+		(ParamFloat<px4::params::HY_TAIL_V_MIN>)
+		_param_hy_tail_v_min ///< 自动尾翼允许动作的最低流速，单位 m/s。
 	)
 };

@@ -39,7 +39,10 @@
 
 using math::radians;
 
-static constexpr uint32_t CONTROL_RUN_INTERVAL_US{10000}; // hydro_pos_control 固定运行周期，100 Hz。
+// hydro_pos_control 固定运行周期，100 Hz。
+// 这个值千万不能给太高，因为它决定了后面的allocator模块的运行频率。
+// 对于有些舵机只允许50Hz的运行频率
+static constexpr uint32_t CONTROL_RUN_INTERVAL_US{10000};
 static constexpr hrt_abstime RESIDUAL_TIMEOUT_US{100000}; // allocator residual 最大有效年龄，100 ms。
 static constexpr float MOCAP_UPDATE_TIMEOUT_S{0.5f}; // vehicle_mocap_odometry 最大允许断更时间，单位 s。
 static constexpr hrt_abstime DEBUG_ARRAY_INTERVAL_US{500000}; // debug_array发布间隔，2Hz
@@ -112,6 +115,49 @@ static float constrain_finite(float v, float min_v, float max_v)
 	}
 
 	return math::constrain(v, min_v, max_v);
+}
+
+/**
+ * @brief 功能：把当前 MAVROS/PX4 接收到的错位动捕位置旋转到真正的 NED 世界系。
+ *
+ * @param position_received 输入参数：PX4 当前 vehicle_mocap_odometry.position，单位 m。
+ * @return 输出参数：NED 世界系刚体原点位置，顺序为 North/East/Down，单位 m。
+ *
+ * @usage 用法：每次收到或读取动捕位置时先调用一次，后续 Kalman、滑窗和深度通道只能使用转换后的坐标。
+ *
+ * 坐标关系来自 Doc/坐标系对齐.pdf：
+ * 1. Motive 原始世界系为 X/Z 水平、Y 竖直；
+ * 2. MAVROS 已按标准 ENU->NED 做了 [y_m, x_m, -z_m] 变换；
+ * 3. 机器人实际需要的 NED 为 [z_m, -x_m, -y_m]。
+ * 消去 Motive 原始分量后得到：
+ *   p_ned = [-p_received.z, -p_received.y, -p_received.x]。
+ */
+static matrix::Vector3f transform_received_mocap_position_to_ned(const matrix::Vector3f &position_received)
+{
+	return matrix::Vector3f(-position_received(2), -position_received(1), -position_received(0));
+}
+
+/**
+ * @brief 功能：用机体姿态和杆臂把动捕刚体原点位置换算为 IMU 原点位置。
+ *
+ * @param rigid_position_ned 输入参数：动捕刚体原点 R 在 NED 世界系中的位置 p_WR，单位 m。
+ * @param q_nb 输入参数：Body FRD 到 NED 世界系的姿态四元数。
+ * @param lever_arm_RI_B 输入参数：从刚体原点 R 指向 IMU 原点 I、表达在 Body FRD 的杆臂 r_RI_B，单位 m。
+ * @return 输出参数：IMU 原点 I 在 NED 世界系中的位置 p_WI，单位 m。
+ *
+ * @usage 用法：新动捕样本到达且 vehicle_attitude 有效时调用；结果供滑窗速度和深度控制使用。
+ *
+ * PDF 中 Motive 刚体轴由 Marker 布局决定，不等于 Body FRD。杆臂因此必须表达在 Body FRD，
+ * 并使用 p_WI = p_WR + R_NB * r_RI_B，不能使用 Motive 软件生成的任意刚体轴。
+ */
+static matrix::Vector3f rigid_origin_to_imu_origin_ned(const matrix::Vector3f &rigid_position_ned,
+		const matrix::Quatf &q_nb, const matrix::Vector3f &lever_arm_RI_B)
+{
+	matrix::Quatf q_nb_normalized =
+		q_nb; // 归一化后的 Body FRD -> NED 姿态，避免四元数数值漂移影响杆臂旋转。
+	q_nb_normalized.normalize();
+	const matrix::Dcmf R_nb(q_nb_normalized); // Body FRD 向量旋转到 NED 世界系的方向余弦矩阵。
+	return rigid_position_ned + R_nb * lever_arm_RI_B;
 }
 
 /**
@@ -316,12 +362,12 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 	_velocity_calc_params.kalman.mocap_gate_chi2 = _param_hy_kf_gate.get(); // Kalman 位置创新卡方门限
 	_velocity_calc_params.kalman.gravity = matrix::Vector3f(0.f, 0.f, _param_hy_kf_grav_z.get()); // 世界系重力向量
 	_velocity_calc_params.kalman.lever_arm_RI_R = matrix::Vector3f(_param_hy_kf_lev_x.get(), _param_hy_kf_lev_y.get(),
-			_param_hy_kf_lev_z.get()); // r_RI_R：从动捕刚体原点 R 指向 IMU 原点 I，表达在 R 系，单位 m
+			_param_hy_kf_lev_z.get()); // r_RI_B：从动捕刚体原点 R 指向 IMU 原点 I，表达在 Body FRD，单位 m
 
 	// 遥控杆到期望姿态角的映射幅值，参数单位为 deg，内部使用 rad。
 	_manual_pitch_max = radians(_param_hy_pos_p_max.get());
 	// HY_PSP_OFF 由 QGC 以 deg 配置；非法值回落为 0，内部统一缓存为 rad。
-	_pitch_setpoint_offset = PX4_ISFINITE(_param_hy_psp_off.get()) ? radians(_param_hy_psp_off.get()) : 0.f;
+	_pitch_setpoint = PX4_ISFINITE(_param_hy_p_sp.get()) ? radians(_param_hy_p_sp.get()) : 0.f;
 	_manual_roll_max = radians(_param_hy_pos_r_max.get());
 	_manual_thrust_fx_thr = math::constrain(_param_hy_man_fx_thr.get(), 0.f, 1.f);
 	_manual_thrust_fz_thr = math::constrain(_param_hy_man_fz_thr.get(), 0.f, 1.f);
@@ -387,16 +433,21 @@ void HydroPositionControl::Run()
 					    && PX4_ISFINITE(_mocap_odometry.position[0]) // 动捕数据是否更新且有效
 					    && PX4_ISFINITE(_mocap_odometry.position[1])
 					    && PX4_ISFINITE(_mocap_odometry.position[2]);
+	const matrix::Vector3f mocap_position_received(_mocap_odometry.position[0], _mocap_odometry.position[1],
+			_mocap_odometry.position[2]); // PX4 当前收到的错位动捕位置，不能直接当作 NED 使用。
+	const matrix::Vector3f mocap_rigid_position_ned =
+		transform_received_mocap_position_to_ned(
+			mocap_position_received); // 真正的 NED 刚体原点位置 p_WR，单位 m。
 
 	_vehicle_attitude_sub.update(&_vehicle_attitude); // 姿态缓存刷新；预测时使用当前有效姿态。
-	const bool has_vehicle_attitude = PX4_ISFINITE(_vehicle_attitude.q[0]) // 姿态四元数是否有效且不是全零
-					  && PX4_ISFINITE(_vehicle_attitude.q[1])
-					  && PX4_ISFINITE(_vehicle_attitude.q[2])
-					  && PX4_ISFINITE(_vehicle_attitude.q[3])
-					  && (fabsf(_vehicle_attitude.q[0]) + fabsf(_vehicle_attitude.q[1]) + fabsf(_vehicle_attitude.q[2])
-					      + fabsf(_vehicle_attitude.q[3]) > 0.5f);
+	const bool vehicle_attitude_valid = PX4_ISFINITE(_vehicle_attitude.q[0]) // 姿态四元数是否有效且不是全零
+					    && PX4_ISFINITE(_vehicle_attitude.q[1])
+					    && PX4_ISFINITE(_vehicle_attitude.q[2])
+					    && PX4_ISFINITE(_vehicle_attitude.q[3])
+					    && (fabsf(_vehicle_attitude.q[0]) + fabsf(_vehicle_attitude.q[1]) + fabsf(_vehicle_attitude.q[2])
+						+ fabsf(_vehicle_attitude.q[3]) > 0.5f);
 	// 当前机体 yaw 角，单位 rad
-	const float current_yaw = has_vehicle_attitude ? matrix::Eulerf(matrix::Quatf(_vehicle_attitude.q)).psi() : NAN;
+	const float current_yaw = vehicle_attitude_valid ? matrix::Eulerf(matrix::Quatf(_vehicle_attitude.q)).psi() : NAN;
 
 	imu_sample_ts = (_vehicle_acceleration.timestamp_sample != 0) ? _vehicle_acceleration.timestamp_sample :
 			_vehicle_acceleration.timestamp;
@@ -418,6 +469,12 @@ void HydroPositionControl::Run()
 		// 动捕数据断连，标记控制器需要重置
 		_is_mrac_need_reset = true;
 		_is_pid_need_reset = true;
+
+		// 清空两种速度估计器
+		_sliding_ready = false;
+		_velocity_calc_sliding.reset();
+		_velocity_calc_kalman.reset();
+		_mocap_imu_position_ned = matrix::Vector3f(NAN, NAN, NAN);
 
 		vehicle_thrust_setpoint_s thrust_sp{};
 		// 这条 uORB 消息在本节点发布/入队的时间戳
@@ -443,9 +500,17 @@ void HydroPositionControl::Run()
 		att_sp.timestamp = now;
 		att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max, -_manual_roll_max,
 						    _manual_roll_max);
-		// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
-		att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max + _pitch_setpoint_offset,
-						     -_manual_pitch_max, _manual_pitch_max);
+
+		if (_param_hy_p_src.get() == 1) {
+			// QGC 参数单位为 deg；转换为控制器使用的 rad，并再次限制到参数声明的安全范围。
+			att_sp.pitch_body = math::constrain(_pitch_setpoint, -_manual_pitch_max, _manual_pitch_max);
+
+		} else {
+			// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
+			att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max, -_manual_pitch_max,
+							     _manual_pitch_max);
+		}
+
 		// yaw 目标保持为当前机体 yaw 角。
 		att_sp.yaw_body = current_yaw;
 		_attitude_sp_pub.publish(att_sp);
@@ -486,23 +551,22 @@ void HydroPositionControl::Run()
 	matrix::Vector3f kalman_world{NAN, NAN, NAN};  // Kalman世界系速度，单位 m/s
 	matrix::Vector3f sliding_body(NAN, NAN, NAN); // 滑窗 body FRD 速度，单位 m/s
 	matrix::Vector3f kalman_body(NAN, NAN, NAN);  // Kalman body FRD 速度，单位 m/s
-	bool sliding_ready{false}; // 本轮滑窗速度是否有效，供控制选择和 debug_array 使用
-	bool kalman_ready{false};  // 本轮 Kalman 速度是否有效，供控制选择和 debug_array 使用
 
-	// 滑窗算法调试实例参数
+	// 滑窗速度估计参数
 	VelocityCalc::Params sliding_params = _velocity_calc_params;
-	sliding_params.method = VelocityCalc::Method::SlidingWindow;
 
-	// Kalman 算法调试实例参数
+	// Kalman 速度估计参数
 	VelocityCalc::Params kalman_params = _velocity_calc_params;
-	kalman_params.method = VelocityCalc::Method::Kalman;
 
 	const matrix::Vector3f accel_body(_vehicle_acceleration.xyz[0], _vehicle_acceleration.xyz[1],
 					  _vehicle_acceleration.xyz[2]); // body FRD 加速度测量，单位 m/s^2，包含重力
 
-	if (has_vehicle_attitude) {
+	if (vehicle_attitude_valid) {
+
 		const matrix::Quatf q_nb(_vehicle_attitude.q); // body 到世界系的姿态四元数
-		const matrix::Dcmf R_nb{matrix::Quatf(_vehicle_attitude.q)}; // body 到世界系旋转矩阵
+		const matrix::Vector3f lever_arm_RI_B = _velocity_calc_params.kalman.lever_arm_RI_R;
+		// 把刚体原点换算到 IMU 原点。滑窗速度与深度控制都使用同一个物理参考点。
+		_mocap_imu_position_ned = rigid_origin_to_imu_origin_ned(mocap_rigid_position_ned, q_nb, lever_arm_RI_B);
 
 		if (has_imu_accel) {
 			// IMU 有新数据时先做状态预测（高频）。
@@ -510,34 +574,23 @@ void HydroPositionControl::Run()
 		}
 
 		if (has_new_mocap_position) {
-
-			const matrix::Vector3f mocap_position(_mocap_odometry.position[0], _mocap_odometry.position[1],
-							      _mocap_odometry.position[2]); // 世界系位置测量，单位 m
 			// 动捕有新数据时做测量修正（低频）。
-			(void)_velocity_calc_kalman.correct(mocap_sample_ts, mocap_position, has_vehicle_attitude ? &q_nb : nullptr,
+			// Kalman 内部使用同一杆臂模型从刚体原点观测估计 IMU 原点状态，不能传入已补偿的位置以免双重补偿。
+			(void)_velocity_calc_kalman.correct(mocap_sample_ts, mocap_rigid_position_ned, &q_nb,
 							    kalman_params);
-			kalman_ready = _velocity_calc_kalman.kalmanInitialized();
-			kalman_world = kalman_ready ? _velocity_calc_kalman.velocity() :  matrix::Vector3f(NAN, NAN, NAN);
-			kalman_body = kalman_ready ? R_nb.transpose() * kalman_world :  matrix::Vector3f(NAN, NAN, NAN);
+
+			// 将 IMU 原点位置送入三维滑窗，避免机器人纯转动时把刚体杆臂运动误判为平移速度。
+			_sliding_ready = _velocity_calc_sliding.update(_mocap_imu_position_ned, mocap_sample_ts, sliding_params);
 		}
 	}
 
-	if (has_new_mocap_position) {
+	kalman_world = _velocity_calc_kalman.kalmanInitialized() ? _velocity_calc_kalman.velocity() : kalman_world;
+	sliding_world = _sliding_ready ? _velocity_calc_sliding.velocity() : sliding_world;
 
-		const matrix::Vector3f mocap_position(_mocap_odometry.position[0], _mocap_odometry.position[1],
-						      _mocap_odometry.position[2]); // 世界系位置测量，单位 m
-
-		// =====================
-		// 动捕位置 -> 微分速度：u,w (body FRD) 与 hdot
-		// =====================
-		// 滑窗速度是否有效。把sliding_params传入_velocity_calc_sliding中，根据sliding_params.method选择不同的速度计算方法。
-		sliding_ready = _velocity_calc_sliding.update(mocap_position, mocap_sample_ts, sliding_params);
-		sliding_world = sliding_ready ? _velocity_calc_sliding.velocity() : matrix::Vector3f(NAN, NAN, NAN);
-
-		if (has_vehicle_attitude) {
-			const matrix::Dcmf R_nb{matrix::Quatf(_vehicle_attitude.q)}; // body 到世界系旋转矩阵
-			sliding_body = sliding_ready ? R_nb.transpose() * sliding_world : matrix::Vector3f(NAN, NAN, NAN);
-		}
+	if (vehicle_attitude_valid) {
+		const matrix::Dcmf R_nb{matrix::Quatf(_vehicle_attitude.q)}; // body 到世界系旋转矩阵
+		kalman_body = kalman_world.isAllFinite() ? R_nb.transpose() * kalman_world : kalman_body;
+		sliding_body = sliding_world.isAllFinite() ?  R_nb.transpose() * sliding_world : sliding_body;
 	}
 
 	// 被控制器使用的世界系速度
@@ -566,55 +619,32 @@ void HydroPositionControl::Run()
 	// =====================
 	// 发布期望力
 	// =====================
+	float depth_sp_view{}, depth_view{}, v_sp_view{}, v_view{};
+
 	if (in_stab) {   // 自稳模式
 
 		_vehicle_angular_velocity_sub.update(&_vehicle_angular_velocity);
 		_hydro_allocation_residual_sub.update(&_hydro_allocation_residual);  // 订阅残差
 		_q = _vehicle_angular_velocity.xyz[1];  // 机体 y 轴角速度 q，单位 rad/s
-		_h = _mocap_odometry.position[2];  // 深度
+		_h = _mocap_imu_position_ned(2);  // IMU 原点的 NED 深度，向下为正。
 
 		const bool control_state_valid = PX4_ISFINITE(_h) && PX4_ISFINITE(_hdot) && PX4_ISFINITE(_u)
 						 && PX4_ISFINITE(_w) && PX4_ISFINITE(_q)
-						 && has_vehicle_attitude; // _u/_w 的坐标转换依赖有效姿态；复用上游完整检查，避免重复检查四元数分量。
+						 && vehicle_attitude_valid; // _u/_w 的坐标转换依赖有效姿态；复用上游完整检查，避免重复检查四元数分量。
 
 		if (control_state_valid) {
-			float residual_fx_raw = 0.0f;
-			float residual_fz_raw = 0.0f;
-			float target_fx = 0.0f;
-			float target_fz = 0.0f;
 
-			// hydro_allocator 通过专用 residual topic 发布 raw residual。
-			const bool residual_fresh = (_hydro_allocation_residual.timestamp > 0u)
-						    && (now >= _hydro_allocation_residual.timestamp)
-						    && ((now - _hydro_allocation_residual.timestamp) <= RESIDUAL_TIMEOUT_US);
-			const bool have_residual_input = residual_fresh
-							 && PX4_ISFINITE(_hydro_allocation_residual.residual_fx)
-							 && PX4_ISFINITE(_hydro_allocation_residual.residual_fz)
-							 && PX4_ISFINITE(_hydro_allocation_residual.fx_cmd)
-							 && PX4_ISFINITE(_hydro_allocation_residual.fz_cmd);
-
-			if (have_residual_input) {
-				residual_fx_raw = _hydro_allocation_residual.residual_fx;
-				residual_fz_raw = _hydro_allocation_residual.residual_fz;
-				target_fx = _hydro_allocation_residual.fx_cmd;
-				target_fz = _hydro_allocation_residual.fz_cmd;
-
-				// 残差通道只做 freshness、死区和限幅，不再做滤波。
-				_delta_fx = process_allocation_residual(residual_fx_raw, target_fx, _speed_adp_params.v_residual_deadzone,
-									_speed_adp_params.v_residual_max);
-				_delta_fz = process_allocation_residual(residual_fz_raw, target_fz, _depth_adp_params.h_residual_deadzone,
-									_depth_adp_params.h_residual_max);
-
-			} else {
-				_delta_fx = 0.f;
-				_delta_fz = 0.f;
-			}
-
-			const float depth = _h;
 			const float depth_sp = _param_hy_depth_sp.get();
+			const float depth = _h;
 			const float nu_h = _hdot; // 与 depth 同向（向下为正）
+
 			const float v_sp = _param_hy_speed_sp.get();
 			const float V_meas = std::sqrt(_u * _u + _w * _w);
+
+			depth_sp_view = depth_sp;
+			depth_view = depth;
+			v_sp_view = v_sp;
+			v_view = V_meas;
 
 			if (_control_method == CONTROL_METHOD_PID) {
 
@@ -647,6 +677,39 @@ void HydroPositionControl::Run()
 					_is_mrac_need_reset = false;
 				}
 
+				float residual_fx_raw = 0.0f;
+				float residual_fz_raw = 0.0f;
+				float target_fx = 0.0f;
+				float target_fz = 0.0f;
+
+				// hydro_allocator 通过专用 residual topic 发布 raw residual。
+				const bool residual_fresh = (_hydro_allocation_residual.timestamp > 0u)
+							    && (now >= _hydro_allocation_residual.timestamp)
+							    && ((now - _hydro_allocation_residual.timestamp) <= RESIDUAL_TIMEOUT_US);
+				const bool have_residual_input = residual_fresh
+								 && PX4_ISFINITE(_hydro_allocation_residual.residual_fx)
+								 && PX4_ISFINITE(_hydro_allocation_residual.residual_fz)
+								 && PX4_ISFINITE(_hydro_allocation_residual.fx_cmd)
+								 && PX4_ISFINITE(_hydro_allocation_residual.fz_cmd)
+								 && _param_hy_res_disable.get() < 0.5f; // QGC 参数关闭残差通道时不使用残差输入。
+
+				if (have_residual_input) {
+					residual_fx_raw = _hydro_allocation_residual.residual_fx;
+					residual_fz_raw = _hydro_allocation_residual.residual_fz;
+					target_fx = _hydro_allocation_residual.fx_cmd;
+					target_fz = _hydro_allocation_residual.fz_cmd;
+
+					// 残差通道只做 freshness、死区和限幅，不再做滤波。
+					_delta_fx = process_allocation_residual(residual_fx_raw, target_fx, _speed_adp_params.v_residual_deadzone,
+										_speed_adp_params.v_residual_max);
+					_delta_fz = process_allocation_residual(residual_fz_raw, target_fz, _depth_adp_params.h_residual_deadzone,
+										_depth_adp_params.h_residual_max);
+
+				} else {
+					_delta_fx = 0.f;
+					_delta_fz = 0.f;
+				}
+
 				const float Fb_z = _depth_mrac.compute_baseline(depth, nu_h, depth_sp, _m, _depth_adp_params);
 				_fz_sp = _depth_mrac.update(_u, _w, _q, depth, nu_h, Fb_z, depth_sp, _m, _G_bar,
 							    _depth_adp_params, _fz_min, _fz_max, _delta_fz);
@@ -657,14 +720,20 @@ void HydroPositionControl::Run()
 							    _min_thrust, _max_thrust, _delta_fx);
 			}
 
-		} else {   // 如果没有获取完整的状态量，期望力设为0。
+		} else {   // 如果没有获取完整的状态量，期望力改为遥控器给值。
 
 			_is_mrac_need_reset = true;
 			_is_pid_need_reset = true;
 
-			_fx_sp = 0.f;
-			_fz_sp = 0.f;
-
+			const float manual_fx = is_rc_connected && PX4_ISFINITE(_manual_control_setpoint.throttle) ?
+						(_manual_control_setpoint.throttle + 1.f) *
+						.5f * _manual_thrust_fx_thr : 0.f; // 油门杆 [-1,1] 转成 [0,thr] 的手动 Fx 指令。
+			const float manual_fz = is_rc_connected && PX4_ISFINITE(_manual_control_setpoint.pitch) ?
+						-_manual_control_setpoint.pitch *
+						_manual_thrust_fz_thr : 0.f; // 油门杆 [-1,1] 转成 [-thr,thr] 的手动 Fz 指令。
+			// 与原 Rate 层用法一致：电池比例只缩放最终物理期望力，不改变控制器或遥控器内部状态。
+			_fx_sp = manual_fx * 2.f * _max_thrust;
+			_fz_sp = manual_fz * _max_thrust;   // 水翼舵机最多就在45度
 		}
 
 	} else if (in_manual) {   // 应该把控制器积分状态清零
@@ -705,9 +774,17 @@ void HydroPositionControl::Run()
 	att_sp.timestamp = now;
 	att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max,
 					    -_manual_roll_max, _manual_roll_max);
-	// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
-	att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max + _pitch_setpoint_offset,
-					     -_manual_pitch_max, _manual_pitch_max);
+
+	if (_param_hy_p_src.get() == 1) {
+		// QGC 参数单位为 deg；转换为控制器使用的 rad，并再次限制到参数声明的安全范围。
+		att_sp.pitch_body = math::constrain(_pitch_setpoint, -_manual_pitch_max, _manual_pitch_max);
+
+	} else {
+		// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
+		att_sp.pitch_body = constrain_finite(_manual_control_setpoint.aux1 * _manual_pitch_max, -_manual_pitch_max,
+						     _manual_pitch_max);
+	}
+
 	// yaw 轴保持当前角度。
 	att_sp.yaw_body = current_yaw;
 	// Fx/Fz 通过 hydro_thrust_setpoint 单独发布，单位是 N；不要写入标准归一化 thrust_body。
@@ -749,6 +826,14 @@ void HydroPositionControl::Run()
 		case DEBUG_ARRAY_TYPE_CONTROL :
 			debug_msg.id = DEBUG_ARRAY_TYPE_CONTROL + 1;
 			set_debug_array_name(debug_msg, "control");
+
+			debug_msg.data[0] = _fx_sp;
+			debug_msg.data[1] = v_sp_view;
+			debug_msg.data[2] = v_view;
+			debug_msg.data[3] = _fz_sp;
+			debug_msg.data[4] = depth_sp_view;
+			debug_msg.data[5] = depth_view;
+
 			break;
 
 		case DEBUG_ARRAY_TYPE_RESIDUAL:

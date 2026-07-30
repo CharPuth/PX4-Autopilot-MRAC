@@ -160,8 +160,10 @@ void HydroAttitudeControl::Run()
 
 		_vehicle_status_sub.update(&_vehicle_status); // 订阅 nav_state，判断当前是否为 STAB 模式。
 		const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);   // 自稳模式
+		const bool in_manual = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);   // 手动模式
 
-		if (in_stab) {   // 自稳模式下，roll/pitch 角度目标 -> roll/pitch 角速率目标，yaw 角速率目标来自遥控器指令
+		if (in_stab
+		    || in_manual) {   // 自稳模式下，roll/pitch 角度目标 -> roll/pitch 角速率目标，yaw 角速率目标来自遥控器指令
 
 			// 订阅来自 HydroPositionControl 的 attitude setpoint
 			if (_att_sp_sub.update(&_att_sp)) {
@@ -187,8 +189,8 @@ void HydroAttitudeControl::Run()
 
 					// 在协调转弯 yaw 角速度上叠加遥控器 yaw 分量
 					// 协调转弯项和遥控器项相加后再次限幅，保证最终 yaw 目标不超过 HY_Y_RMAX。
-					body_rates_setpoint(2) = math::constrain(body_rates_setpoint(2) + math::constrain(_manual_control_setpoint.yaw, -1.f,
-								 1.f) * _param_man_yr_max.get(), -_param_hy_y_rmax.get(), _param_hy_y_rmax.get());
+					body_rates_setpoint(2) = math::constrain(body_rates_setpoint(2) - math::constrain(_manual_control_setpoint.yaw, -1.f,
+								 1.f) * _param_hy_man_yr_max.get(), -_param_hy_y_rmax.get(), _param_hy_y_rmax.get());
 
 					_rates_sp = {};    // 角速率目标结构体
 					_rates_sp.timestamp = hrt_absolute_time();

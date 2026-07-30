@@ -196,6 +196,7 @@ private:
 	vehicle_acceleration_s _vehicle_acceleration{};             ///< 加速度消息缓存，body FRD，单位 m/s^2
 	vehicle_status_s _vehicle_status{};                         ///< 车辆模式状态缓存
 	hydro_allocation_residual_s _hydro_allocation_residual{};   ///< 控制分配残差缓存，符号约定由allocator发布端定义
+	matrix::Vector3f _mocap_imu_position_ned{NAN, NAN, NAN};     ///< 坐标旋转和杆臂补偿后的 IMU 原点 NED 位置，单位 m
 
 	// 估计/派生状态（自适应控制可能用到）
 	float _u{NAN};       // body-x (FRD) forward speed
@@ -208,6 +209,7 @@ private:
 	VelocityCalc _velocity_calc_sliding{};               ///< 始终运行的滑动窗口速度估计器
 	VelocityCalc _velocity_calc_kalman{};                ///< 始终运行的 Kalman 速度估计器
 	VelocityCalc::Params _velocity_calc_params{};        ///< 从 QGC 参数缓存后的速度估计器参数
+	bool _sliding_ready{false}; // 滑动窗口是否开始输出有效数据。
 
 	// 控制器状态
 	hrt_abstime _last_velocity_debug_pub{0};             ///< 上一次 debug_array 速度对比发布时间戳，单位 us
@@ -256,7 +258,7 @@ private:
 	float process_allocation_residual(float residual, float target, float deadzone, float residual_max);
 
 	float _manual_pitch_max{0.0f}; ///< pitch 杆映射到 pitch_body 的最大角度，单位 rad。
-	float _pitch_setpoint_offset{0.0f}; ///< pitch 目标零位偏移，来自 HY_PSP_OFF，参数单位 deg、缓存单位 rad。
+	float _pitch_setpoint{0.0f}; ///< pitch 目标值，来自 HY_P_SP，参数单位 deg、缓存单位 rad。
 	float _manual_roll_max{0.0f};  ///< roll 杆映射到 roll_body 的最大角度，单位 rad。
 	float _manual_thrust_fx_thr{0.5f}; ///< 油门杆映射到手动 Fx 指令时的归一化上限，范围 0..1。
 	float _manual_thrust_fz_thr{0.5f}; ///< pitch 杆映射到手动 Fz 指令时的归一化绝对值上限，范围 0..1。
@@ -269,11 +271,10 @@ private:
 		// 深度目标(QGC)
 		(ParamFloat<px4::params::HY_DEPTH_SP>) _param_hy_depth_sp,
 		(ParamFloat<px4::params::HY_SPEED_SP>) _param_hy_speed_sp, ///< QGC 配置的合速度目标，单位 m/s。
-		(ParamFloat<px4::params::HY_ALT_SPEED>)
-		_param_hy_alt_speed, ///< 测速无效时发布的人工备用速度，单位 m/s。
-		(ParamFloat<px4::params::HY_POS_JMP_GATE>) _param_hy_pos_jmp_gate,
+		(ParamFloat<px4::params::HY_ALT_SPEED>)_param_hy_alt_speed, ///< 备用速度，单位 m/s。
 		(ParamInt<px4::params::HY_VEL_METHOD>) _param_hy_vel_method,
 		(ParamInt<px4::params::HY_CTRL_METHOD>) _param_hy_ctrl_method,
+		(ParamInt<px4::params::HY_DBG_TYPE>) _param_hy_dbg_type,
 
 		// ========= PID: longitudinal speed loop =========
 		(ParamFloat<px4::params::HY_V_PID_P>) _param_hy_v_pid_p,
@@ -299,8 +300,6 @@ private:
 		(ParamFloat<px4::params::HY_DV_PID_IMAX>) _param_hy_dv_pid_imax,
 		(ParamFloat<px4::params::HY_DV_PID_DB>) _param_hy_dv_pid_db,
 
-		(ParamInt<px4::params::HY_DBG_TYPE>) _param_hy_dbg_type,
-		(ParamInt<px4::params::HY_VEL_WIN>) _param_hy_vel_win,
 		(ParamFloat<px4::params::HY_KF_SIG_ACC>) _param_hy_kf_sig_acc,
 		(ParamFloat<px4::params::HY_KF_SIG_BIAS>) _param_hy_kf_sig_bias,
 		(ParamFloat<px4::params::HY_KF_SIG_LEV>) _param_hy_kf_sig_lev,
@@ -315,10 +314,12 @@ private:
 		(ParamFloat<px4::params::HY_KF_LEV_Y>) _param_hy_kf_lev_y,
 		(ParamFloat<px4::params::HY_KF_LEV_Z>) _param_hy_kf_lev_z,
 
+		(ParamInt<px4::params::HY_VEL_WIN>) _param_hy_vel_win,
+		(ParamFloat<px4::params::HY_POS_JMP_GATE>) _param_hy_pos_jmp_gate,
+
 		// Manual stick to attitude limits
 		(ParamFloat<px4::params::HY_POS_P_MAX>) _param_hy_pos_p_max,
 		(ParamFloat<px4::params::HY_POS_R_MAX>) _param_hy_pos_r_max,
-		(ParamFloat<px4::params::HY_PSP_OFF>) _param_hy_psp_off, ///< QGC 配置的 pitch 目标零位偏移，单位 deg。
 		(ParamFloat<px4::params::HY_MAN_FX_THR>) _param_hy_man_fx_thr,
 		(ParamFloat<px4::params::HY_MAN_FZ_THR>) _param_hy_man_fz_thr,
 
@@ -353,7 +354,12 @@ private:
 		(ParamFloat<px4::params::HY_FZ_MIN>) _param_hy_fz_min,
 		(ParamFloat<px4::params::HY_FZ_MAX>) _param_hy_fz_max,
 		(ParamFloat<px4::params::HY_MIN_THRUST>) _param_hy_min_thrust,
-		(ParamFloat<px4::params::HY_MAX_THRUST>) _param_hy_max_thrust
+		(ParamFloat<px4::params::HY_MAX_THRUST>) _param_hy_max_thrust,
+
+		(ParamFloat<px4::params::HY_P_SP>) _param_hy_p_sp, ///< QGC 配置的 pitch 目标值，单位 deg。
+		(ParamInt<px4::params::HY_P_SRC>) _param_hy_p_src,
+
+		(ParamInt<px4::params::HY_RES_DISABLE>) _param_hy_res_disable
 	)
 };
 

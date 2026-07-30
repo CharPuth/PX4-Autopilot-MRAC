@@ -209,13 +209,12 @@ void HydroRateControl::Run()
 		}
 
 	} else if (in_manual) {
-		// MANUAL 不运行PID；切出STAB后持续清积分，保证下一次进入STAB从零积分开始。
 		_rate_control.resetIntegral();
 
 		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
 
 		_hydro_torque_setpoint.xyz[0] = math::constrain(_manual_control_setpoint.roll, -1.f, 1.f) * _param_hy_tx_lim.get();
-		_hydro_torque_setpoint.xyz[1] = _param_trim_pitch.get() * _param_hy_ty_lim.get();
+		_hydro_torque_setpoint.xyz[1] = math::constrain(_manual_control_setpoint.aux1, -1.f, 1.f) * _param_hy_ty_lim.get();
 		_hydro_torque_setpoint.xyz[2] = math::constrain(_manual_control_setpoint.yaw, -1.f, 1.f) * _param_hy_tz_lim.get();
 
 	} else {

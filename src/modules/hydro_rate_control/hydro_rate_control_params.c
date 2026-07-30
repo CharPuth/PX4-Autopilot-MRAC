@@ -265,7 +265,7 @@ PARAM_DEFINE_FLOAT(HY_RT_TX_LIM, 5.0f);
  * @decimal 3
  * @group Hydro Rate Control
  */
-PARAM_DEFINE_FLOAT(HY_RT_TY_LIM, 5.0f);
+PARAM_DEFINE_FLOAT(HY_RT_TY_LIM, 1.0f);
 
 /**
  * Hydro torque Z absolute limit

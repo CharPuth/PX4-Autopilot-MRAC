@@ -17,7 +17,7 @@ parameters:
       description:
         short: The correspondence between hydro actuators and configuration actuators
       type: int32
-      num_instances: 2
+      num_instances: 3
       default: 1
       min: 1
       max: 8
@@ -45,11 +45,12 @@ parameters:
     HY_ALLOCATE_MODE:
       description:
         short: Hydro control allocation mode
-        long: Normal mode performs physical control allocation. Manual mode bypasses allocation and maps RC sticks directly to the hydro actuators.
+        long: Legacy mode keeps the existing closed-form virtual-force split and two independent 2D solvers. Joint mode solves gamma1, T1, gamma2 and T2 together with actuator bounds. Manual mode bypasses allocation and maps RC sticks directly to the hydro actuators.
       type: enum
       values:
-        0: Normal allocation
-        1: Manual RC passthrough
+        0: Legacy allocation
+        1: Joint 4D allocation
+        2: Manual RC passthrough
       default: 0
 
     #水翼水动力模型使用的水密度
@@ -111,3 +112,37 @@ parameters:
       default: 0.002
       min: 0.0
       decimal: 3
+
+    #尾翼最大角度
+    HY_TAIL_MAX_A:
+      description:
+        short: Maximum angle of the tail surface
+      type: float
+      unit: rad
+      default: 0.7
+      min: 0.0
+      decimal: 2
+
+    #尾翼pitch力矩模型系数；保留既有参数名以兼容已保存的参数
+    HY_PIT_TQ2ACT:
+      description:
+        short: Tail pitch moment effectiveness coefficient
+        long: The automatic tail model is M=-K*V^2*delta. This parameter is K, V is the local tail flow speed in m/s, and delta is the physical tail angle in rad. Radians are dimensionless, so the coefficient has the equivalent SI unit kg.
+      type: float
+      unit: kg
+      default: 0.64
+      min: 0.0
+      max: 5.0
+      decimal: 3
+
+    #自动尾翼的最低有效局部流速；低于该速度时 Hydro 尾翼增量置零
+    HY_TAIL_V_MIN:
+      description:
+        short: Minimum speed for automatic tail allocation
+        long: Below this local tail flow speed, automatic pitch allocation sets the Hydro tail contribution to zero instead of dividing the requested torque by a near-zero speed squared. Tail authority increases smoothly and becomes fully active at twice this speed. The final actuator output may still include a control allocator trim.
+      type: float
+      unit: m/s
+      default: 0.5
+      min: 0.0
+      max: 5.0
+      decimal: 2

@@ -176,7 +176,7 @@ private:
 		_param_hy_p_rmax_neg, ///< pitch 反向最大目标角速率幅值，单位 rad/s。
 
 		(ParamFloat<px4::params::HY_Y_RMAX>) _param_hy_y_rmax, ///< yaw 最大目标角速率，单位 rad/s。
-		(ParamFloat<px4::params::HY_MAN_YR_MAX>) _param_man_yr_max ///< yaw 杆量最大目标角速率，单位 rad/s。
+		(ParamFloat<px4::params::HY_MAN_YR_MAX>) _param_hy_man_yr_max ///< yaw 杆量最大目标角速率，单位 rad/s。
 	)
 
 	RollController _roll_ctrl; ///< roll 角度到 roll 角速率的姿态控制器。

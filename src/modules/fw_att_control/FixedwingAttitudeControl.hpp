@@ -144,8 +144,6 @@ private:
 		(ParamFloat<px4::params::FW_P_RMAX_POS>) _param_fw_p_rmax_pos,
 		(ParamFloat<px4::params::FW_P_TC>) _param_fw_p_tc,
 		(ParamFloat<px4::params::FW_PSP_OFF>) _param_fw_psp_off,
-		(ParamInt<px4::params::FW_TAIL_P_SRC>) _param_fw_tail_p_src,
-		(ParamFloat<px4::params::FW_TAIL_P_SP>) _param_fw_tail_p_sp,
 
 		(ParamFloat<px4::params::FW_R_RMAX>) _param_fw_r_rmax,
 		(ParamFloat<px4::params::FW_R_TC>) _param_fw_r_tc,

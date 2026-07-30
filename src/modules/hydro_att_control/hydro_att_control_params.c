@@ -159,3 +159,5 @@ PARAM_DEFINE_FLOAT(HY_AIRSPD_MAX, 5.0f);
  * @group Hydro Attitude Control
  */
 PARAM_DEFINE_FLOAT(HY_AIRSPD_STALL, 1.0f);
+
+

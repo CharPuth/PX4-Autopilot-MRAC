@@ -110,19 +110,13 @@ FixedwingAttitudeControl::vehicle_manual_poll(const float yaw_body)
 
 				_att_sp.roll_body = _manual_control_setpoint.roll * radians(_param_fw_man_r_max.get());
 
-				if (_param_fw_tail_p_src.get() == 1) {
-					// QGC 参数单位为 deg；转换为控制器使用的 rad，并再次限制到参数声明的安全范围。
-					const float tail_pitch_setpoint_deg = PX4_ISFINITE(_param_fw_tail_p_sp.get()) ?
-									      math::constrain(_param_fw_tail_p_sp.get(), -90.f, 90.f) : 0.f;
-					_att_sp.pitch_body = radians(tail_pitch_setpoint_deg);
 
-				} else {
-					// 来源0保持原逻辑：遥控器 pitch 杆量叠加平飞偏置，并受人工最大俯仰角限制。
-					_att_sp.pitch_body = -_manual_control_setpoint.pitch * radians(_param_fw_man_p_max.get())
-							     + radians(_param_fw_psp_off.get());
-					_att_sp.pitch_body = constrain(_att_sp.pitch_body,
-								       -radians(_param_fw_man_p_max.get()), radians(_param_fw_man_p_max.get()));
-				}
+				// 来源0保持原逻辑：遥控器 pitch 杆量叠加平飞偏置，并受人工最大俯仰角限制。
+				_att_sp.pitch_body = -_manual_control_setpoint.pitch * radians(_param_fw_man_p_max.get())
+						     + radians(_param_fw_psp_off.get());
+				_att_sp.pitch_body = constrain(_att_sp.pitch_body,
+							       -radians(_param_fw_man_p_max.get()), radians(_param_fw_man_p_max.get()));
+
 
 				_att_sp.yaw_body = yaw_body; // yaw is not controlled, so set setpoint to current yaw
 				_att_sp.thrust_body[0] = (_manual_control_setpoint.throttle + 1.f) * .5f;

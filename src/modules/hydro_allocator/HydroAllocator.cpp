@@ -38,6 +38,13 @@
 using namespace time_literals;
 using namespace matrix;
 
+static constexpr int JOINT_MAX_ITERATIONS = 8; ///< 模式1单周期最多执行的四维 LM 迭代次数。
+static constexpr int JOINT_LINE_SEARCH_STEPS = 5; ///< 每次四维 LM 更新最多尝试的回溯步数。
+static constexpr float JOINT_INITIAL_DAMPING = 0.05f; ///< 归一化四维 LM 的初始阻尼。
+static constexpr float JOINT_MIN_SCALE = 1e-3f; ///< 残差和变量归一化尺度的最小正值。
+static constexpr hrt_abstime TAIL_VELOCITY_TIMEOUT =
+	500_ms; ///< 尾翼允许使用的 hydro_velocity 最大消息年龄。
+
 /**
  * @brief 按参数配置的 1-based 通道号安全写入 actuator_motors。
  *
@@ -86,7 +93,7 @@ HydroAllocator::HydroAllocator() :
 		_param_handles.hy_rt_idx[i] = param_find(buffer);
 	}
 
-	for (int i = 0; i < 2; ++i) {
+	for (int i = 0; i < 3; ++i) {
 		char buffer[17];
 		snprintf(buffer, sizeof(buffer), "HY_SV%u_IDX", i);
 		_param_handles.hy_sv_idx[i] = param_find(buffer);
@@ -160,9 +167,12 @@ HydroAllocator::parameters_update(bool force)
 	//更新多实例参数
 	for (int i = 0; i < 2; ++i) {
 		param_get(_param_handles.hy_rt_idx[i], &_params.hy_rt_idx[i]);
-		param_get(_param_handles.hy_sv_idx[i], &_params.hy_sv_idx[i]);
 		param_get(_param_handles.hy_vzrt_rol_r[i], &_params.hy_vzrt_rol_r[i]);
 		param_get(_param_handles.hy_vxrt_yaw_r[i], &_params.hy_vxrt_yaw_r[i]);
+	}
+
+	for (int i = 0; i < 3; ++i) {
+		param_get(_param_handles.hy_sv_idx[i], &_params.hy_sv_idx[i]);
 	}
 }
 
@@ -316,6 +326,481 @@ Vector2f HydroAllocator::optim(float x_array[2], NfParams p)
 }
 
 /**
+ * @brief 执行模式0的现有控制分配方法。
+ *
+ * @usage Run() 在 HY_ALLOCATE_MODE=0 时调用；本函数只封装原有闭式虚拟力拆分和左右二维 LM。
+ * @param input 自动分配公共输入，target 顺序为 [模型坐标Fx,模型坐标Fz,L,N]。
+ * @return 左右物理执行器解和模型坐标系 Fx/Fz 残差。
+ */
+HydroAllocator::AutomaticAllocationResult
+HydroAllocator::allocate_legacy(const AutomaticAllocationInput &input)
+{
+	AutomaticAllocationResult result{};
+	float side_fx[2] {};
+	float side_fz[2] {};
+
+	const float yaw_arm_difference = _params.hy_vxrt_yaw_r[0] - _params.hy_vxrt_yaw_r[1];
+	const float roll_arm_difference = _params.hy_vzrt_rol_r[0] - _params.hy_vzrt_rol_r[1];
+
+	if (fabsf(yaw_arm_difference) < 1e-4f || fabsf(roll_arm_difference) < 1e-4f) {
+		if (_last_allocation_warn == 0 || hrt_elapsed_time(&_last_allocation_warn) > 1_s) {
+			PX4_WARN("hydro allocation singular arms: den_x=%.4f den_z=%.4f",
+				 (double)yaw_arm_difference, (double)roll_arm_difference);
+			_last_allocation_warn = hrt_absolute_time();
+		}
+
+	} else {
+		// 保持模式0原有符号约定和闭式拆分，不在此路径加入模式1的联合权重或约束策略。
+		side_fx[0] = -(input.target(3) + _params.hy_vxrt_yaw_r[1] * input.target(0)) / yaw_arm_difference;
+		side_fx[1] = (input.target(3) + _params.hy_vxrt_yaw_r[0] * input.target(0)) / yaw_arm_difference;
+		side_fz[0] = (input.target(2) - _params.hy_vzrt_rol_r[1] * input.target(1)) / roll_arm_difference;
+		side_fz[1] = (_params.hy_vzrt_rol_r[0] * input.target(1) - input.target(2)) / roll_arm_difference;
+	}
+
+	_nf_params.theta = input.theta;
+	_nf_params.v2 = input.v2;
+
+	float side_solution[2][2] {
+		{0.f, 0.f},
+		{0.f, 0.f}
+	};
+
+	_nf_params.Fx = side_fx[0];
+	_nf_params.Fz = side_fz[0];
+	const Vector2f residual_left = optim(side_solution[0], _nf_params);
+
+	_nf_params.Fx = side_fx[1];
+	_nf_params.Fz = side_fz[1];
+	const Vector2f residual_right = optim(side_solution[1], _nf_params);
+
+	result.gamma[0] = side_solution[0][0];
+	result.thrust[0] = side_solution[0][1];
+	result.gamma[1] = side_solution[1][0];
+	result.thrust[1] = side_solution[1][1];
+	result.residual_model_fx = residual_left(0) + residual_right(0);
+	result.residual_model_fz = residual_left(1) + residual_right(1);
+	return result;
+}
+
+/**
+ * @brief 计算四维变量产生的 [Fx,Fz,L,N] 及其解析雅可比。
+ *
+ * @usage allocate_joint() 每次迭代调用；jacobian_output=nullptr 时只评估实际输出。
+ * @param x 四维物理变量 [gamma1,T1,gamma2,T2]。
+ * @param input 当前目标以外的模型工作点参数。
+ * @param output 输出参数，返回实际 [Fx,Fz,L,N]。
+ * @param jacobian_output 可选输出参数，返回 actual output 对 x 的解析雅可比。
+ * @return 无。
+ */
+void HydroAllocator::evaluate_joint_model(const Vector4f &x, const AutomaticAllocationInput &input, Vector4f &output,
+		SquareMatrix<float, 4> *jacobian_output)
+{
+	float side_fx[2] {};
+	float side_fz[2] {};
+	float dfx_dgamma[2] {};
+	float dfx_dthrust[2] {};
+	float dfz_dgamma[2] {};
+	float dfz_dthrust[2] {};
+
+	const float qbar = 0.5f * _param_hy_water_rho.get() * input.v2;
+	const float lift_coefficient = _param_hy_wing_kl.get();
+	const float drag_quadratic_coefficient = _param_hy_wing_kd.get();
+	const float sin_theta = sinf(input.theta);
+	const float cos_theta = cosf(input.theta);
+
+	for (int side = 0; side < 2; ++side) {
+		const int gamma_index = side * 2;
+		const int thrust_index = gamma_index + 1;
+		const float gamma = x(gamma_index);
+		const float thrust = x(thrust_index);
+		const float alpha_effective = input.theta + gamma;
+		const float lift = qbar * lift_coefficient * alpha_effective;
+		const float drag = qbar * (_param_hy_wing_cd.get()
+					   + drag_quadratic_coefficient * alpha_effective * alpha_effective);
+
+		side_fx[side] = thrust * cosf(gamma) + lift * sin_theta - drag * cos_theta;
+		side_fz[side] = -thrust * sinf(gamma) - lift * cos_theta - drag * sin_theta;
+
+		// 下列四项是单侧实际力对物理变量 gamma/T 的解析导数；联合残差雅可比会在后续统一取负号。
+		dfx_dgamma[side] = -thrust * sinf(gamma) + qbar * lift_coefficient * sin_theta
+				   - 2.f * qbar * drag_quadratic_coefficient * alpha_effective * cos_theta;
+		dfx_dthrust[side] = cosf(gamma);
+		dfz_dgamma[side] = -thrust * cosf(gamma) - qbar * lift_coefficient * cos_theta
+				   - 2.f * qbar * drag_quadratic_coefficient * alpha_effective * sin_theta;
+		dfz_dthrust[side] = -sinf(gamma);
+	}
+
+	output(0) = side_fx[0] + side_fx[1];
+	output(1) = side_fz[0] + side_fz[1];
+	output(2) = _params.hy_vzrt_rol_r[0] * side_fz[0] + _params.hy_vzrt_rol_r[1] * side_fz[1];
+	// 当前模式0闭式公式隐含 N=-(yaw_arm_1*Fx_1+yaw_arm_2*Fx_2)，模式1必须保持相同轴向约定。
+	output(3) = -_params.hy_vxrt_yaw_r[0] * side_fx[0] - _params.hy_vxrt_yaw_r[1] * side_fx[1];
+
+	if (jacobian_output != nullptr) {
+		jacobian_output->setZero();
+
+		for (int side = 0; side < 2; ++side) {
+			const int gamma_index = side * 2;
+			const int thrust_index = gamma_index + 1;
+			const float roll_arm = _params.hy_vzrt_rol_r[side];
+			const float yaw_arm = _params.hy_vxrt_yaw_r[side];
+
+			(*jacobian_output)(0, gamma_index) = dfx_dgamma[side];
+			(*jacobian_output)(0, thrust_index) = dfx_dthrust[side];
+			(*jacobian_output)(1, gamma_index) = dfz_dgamma[side];
+			(*jacobian_output)(1, thrust_index) = dfz_dthrust[side];
+			(*jacobian_output)(2, gamma_index) = roll_arm * dfz_dgamma[side];
+			(*jacobian_output)(2, thrust_index) = roll_arm * dfz_dthrust[side];
+			(*jacobian_output)(3, gamma_index) = -yaw_arm * dfx_dgamma[side];
+			(*jacobian_output)(3, thrust_index) = -yaw_arm * dfx_dthrust[side];
+		}
+	}
+}
+
+/**
+ * @brief 计算归一化联合残差及其解析雅可比。
+ *
+ * @usage allocate_joint() 构造四维 LM 的代价、梯度和近似海森矩阵时调用。
+ * @param x 四维物理变量 [gamma1,T1,gamma2,T2]。
+ * @param input 当前联合分配输入。
+ * @param residual_scale [Fx,Fz,L,N] 的正数物理归一化尺度。
+ * @param jacobian_residual 可选输出参数，返回 residual 对物理变量的雅可比。
+ * @return 归一化残差 (target-actual)/scale。
+ */
+Vector4f HydroAllocator::calculate_joint_residual(const Vector4f &x, const AutomaticAllocationInput &input,
+		const Vector4f &residual_scale, SquareMatrix<float, 4> *jacobian_residual)
+{
+	Vector4f actual_output;
+	SquareMatrix<float, 4> actual_jacobian;
+	evaluate_joint_model(x, input, actual_output, jacobian_residual != nullptr ? &actual_jacobian : nullptr);
+
+	Vector4f residual;
+
+	for (int row = 0; row < 4; ++row) {
+		const float scale = fmaxf(residual_scale(row), JOINT_MIN_SCALE);
+		residual(row) = (input.target(row) - actual_output(row)) / scale;
+
+		if (jacobian_residual != nullptr) {
+			for (int column = 0; column < 4; ++column) {
+				(*jacobian_residual)(row, column) = -actual_jacobian(row, column) / scale;
+			}
+		}
+	}
+
+	return residual;
+}
+
+/**
+ * @brief 将四维联合变量投影到当前执行器盒约束内。
+ *
+ * @usage 模式1初始化以及每个回溯候选步生成后调用。
+ * @param x 输入/输出物理变量 [gamma1,T1,gamma2,T2]。
+ * @param wing_limit 单侧水翼绝对角度上限，单位 rad。
+ * @param thrust_limit 单推进器推力上限，单位 N。
+ * @return 无。
+ */
+void HydroAllocator::constrain_joint_solution(Vector4f &x, float wing_limit, float thrust_limit)
+{
+	const float bounded_wing_limit = fmaxf(wing_limit, 0.f);
+	const float bounded_thrust_limit = fmaxf(thrust_limit, 0.f);
+
+	for (int side = 0; side < 2; ++side) {
+		const int gamma_index = side * 2;
+		const int thrust_index = gamma_index + 1;
+		x(gamma_index) = math::constrain(x(gamma_index), -bounded_wing_limit, bounded_wing_limit);
+		x(thrust_index) = math::constrain(x(thrust_index), 0.f, bounded_thrust_limit);
+	}
+}
+
+/**
+ * @brief 为四维联合求解构造非零、物理可解释的初值。
+ *
+ * @usage 第一次进入模式1或上一帧联合解失效时调用。
+ * @param input 当前联合分配输入。
+ * @param wing_limit 当前允许的单侧水翼绝对角度上限，单位 rad。
+ * @return 受约束的物理变量初值 [gamma1,T1,gamma2,T2]。
+ */
+Vector4f HydroAllocator::initialize_joint_solution(const AutomaticAllocationInput &input, float wing_limit)
+{
+	float side_fx[2] {0.5f * input.target(0), 0.5f * input.target(0)};
+	float side_fz[2] {0.5f * input.target(1), 0.5f * input.target(1)};
+	const float yaw_arm_difference = _params.hy_vxrt_yaw_r[0] - _params.hy_vxrt_yaw_r[1];
+	const float roll_arm_difference = _params.hy_vzrt_rol_r[0] - _params.hy_vzrt_rol_r[1];
+
+	if (fabsf(yaw_arm_difference) >= 1e-4f) {
+		side_fx[0] = -(input.target(3) + _params.hy_vxrt_yaw_r[1] * input.target(0)) / yaw_arm_difference;
+		side_fx[1] = (input.target(3) + _params.hy_vxrt_yaw_r[0] * input.target(0)) / yaw_arm_difference;
+	}
+
+	if (fabsf(roll_arm_difference) >= 1e-4f) {
+		side_fz[0] = (input.target(2) - _params.hy_vzrt_rol_r[1] * input.target(1)) / roll_arm_difference;
+		side_fz[1] = (_params.hy_vzrt_rol_r[0] * input.target(1) - input.target(2)) / roll_arm_difference;
+	}
+
+	Vector4f initial_solution;
+
+	for (int side = 0; side < 2; ++side) {
+		const int gamma_index = side * 2;
+		const int thrust_index = gamma_index + 1;
+		// 忽略水翼升阻力构造几何初值；非零 T 使低速时 gamma 列不再从 [0,0] 冷启动为零。
+		initial_solution(gamma_index) = atan2f(-side_fz[side], side_fx[side]);
+		initial_solution(thrust_index) = sqrtf(side_fx[side] * side_fx[side] + side_fz[side] * side_fz[side]);
+	}
+
+	if (!initial_solution.isAllFinite()) {
+		initial_solution.setZero();
+	}
+
+	constrain_joint_solution(initial_solution, wing_limit, input.thrust_limit);
+	return initial_solution;
+}
+
+/**
+ * @brief 计算四轴联合残差的物理归一化尺度。
+ *
+ * @usage allocate_joint() 每轮求解开始时调用，避免不同单位和力臂量级直接进入同一个平方和。
+ * @param input 当前联合输入；推力上限用于在物理参数异常时提供有限的尺度回退。
+ * @return [Fx,Fz,L,N] 对应的正数尺度。
+ */
+Vector4f HydroAllocator::calculate_joint_residual_scale(const AutomaticAllocationInput &input)
+{
+	const float configured_max_thrust = fabsf(_param_hy_max_thrust.get());
+	const float thrust_scale = fmaxf(configured_max_thrust, fmaxf(input.thrust_limit, 1.f));
+	const float roll_arm_scale = fabsf(_params.hy_vzrt_rol_r[0]) + fabsf(_params.hy_vzrt_rol_r[1]);
+
+	// 推进器只能产生非负纵向力；yaw 正负能力分别由位于机体中心两侧的力臂集合决定。
+	const float positive_yaw_gain = fmaxf(-_params.hy_vxrt_yaw_r[0], 0.f)
+					+ fmaxf(-_params.hy_vxrt_yaw_r[1], 0.f);
+	const float negative_yaw_gain = fmaxf(_params.hy_vxrt_yaw_r[0], 0.f)
+					+ fmaxf(_params.hy_vxrt_yaw_r[1], 0.f);
+	const float yaw_arm_scale = fmaxf(positive_yaw_gain, negative_yaw_gain);
+
+	Vector4f residual_scale;
+	residual_scale(0) = fmaxf(2.f * thrust_scale, 1.f);
+	residual_scale(1) = fmaxf(2.f * thrust_scale, 1.f);
+	residual_scale(2) = fmaxf(thrust_scale * roll_arm_scale, 0.1f);
+	residual_scale(3) = fmaxf(thrust_scale * yaw_arm_scale, 0.1f);
+	return residual_scale;
+}
+
+/**
+ * @brief 执行模式1的四维联合有约束控制分配。
+ *
+ * @usage Run() 在 HY_ALLOCATE_MODE=1 时调用；使用热启动、解析雅可比、阻尼和回溯完成盒约束 LM。
+ * @param input 自动分配公共输入，target 顺序为 [模型坐标Fx,模型坐标Fz,L,N]。
+ * @return 左右物理执行器解和模型坐标系 Fx/Fz 残差。
+ */
+HydroAllocator::AutomaticAllocationResult
+HydroAllocator::allocate_joint(const AutomaticAllocationInput &input)
+{
+	AutomaticAllocationResult result{};
+
+	if (!input.target.isAllFinite() || !PX4_ISFINITE(input.theta) || !PX4_ISFINITE(input.v2)
+	    || !PX4_ISFINITE(input.thrust_limit)) {
+		result.residual_model_fx = PX4_ISFINITE(input.target(0)) ? input.target(0) : 0.f;
+		result.residual_model_fz = PX4_ISFINITE(input.target(1)) ? input.target(1) : 0.f;
+		_joint_solution_valid = false;
+		return result;
+	}
+
+	const float wing_limit = fmaxf(fminf(fabsf(_param_hy_wing_lim_a.get()),
+					     fabsf(_param_hy_wing_max_a.get())), 0.f);
+	const float thrust_limit = fmaxf(input.thrust_limit, 0.f);
+	const float configured_max_thrust = fmaxf(fabsf(_param_hy_max_thrust.get()), 1.f);
+	const Vector4f residual_scale = calculate_joint_residual_scale(input);
+
+	Vector4f x = _joint_solution_valid ? _joint_solution : initialize_joint_solution(input, wing_limit);
+
+	if (!x.isAllFinite()) {
+		x = initialize_joint_solution(input, wing_limit);
+	}
+
+	constrain_joint_solution(x, wing_limit, thrust_limit);
+
+	// 变量尺度把 rad 和 N 转换到近似同量级的无量纲 LM 步长，避免阻尼被变量单位主导。
+	Vector4f variable_scale;
+	variable_scale(0) = fmaxf(wing_limit, JOINT_MIN_SCALE);
+	variable_scale(1) = configured_max_thrust;
+	variable_scale(2) = variable_scale(0);
+	variable_scale(3) = configured_max_thrust;
+
+	float damping = JOINT_INITIAL_DAMPING;
+
+	for (int iteration = 0; iteration < JOINT_MAX_ITERATIONS; ++iteration) {
+		SquareMatrix<float, 4> jacobian_physical;
+		const Vector4f residual = calculate_joint_residual(x, input, residual_scale, &jacobian_physical);
+		const float cost = residual.norm_squared();
+
+		if (!residual.isAllFinite() || !PX4_ISFINITE(cost) || cost < 1e-10f) {
+			break;
+		}
+
+		SquareMatrix<float, 4> jacobian_scaled;
+
+		for (int row = 0; row < 4; ++row) {
+			for (int column = 0; column < 4; ++column) {
+				jacobian_scaled(row, column) = jacobian_physical(row, column) * variable_scale(column);
+			}
+		}
+
+		SquareMatrix<float, 4> hessian;
+		hessian.setZero();
+		Vector4f gradient;
+		gradient.setZero();
+
+		for (int row = 0; row < 4; ++row) {
+			for (int column = 0; column < 4; ++column) {
+				for (int residual_index = 0; residual_index < 4; ++residual_index) {
+					hessian(row, column) += jacobian_scaled(residual_index, row)
+								* jacobian_scaled(residual_index, column);
+				}
+			}
+
+			for (int residual_index = 0; residual_index < 4; ++residual_index) {
+				gradient(row) += jacobian_scaled(residual_index, row) * residual(residual_index);
+			}
+
+			hessian(row, row) += damping;
+		}
+
+		SquareMatrix<float, 4> hessian_inverse;
+
+		if (!inv(hessian, hessian_inverse)) {
+			break;
+		}
+
+		const Vector4f normalized_step = -hessian_inverse * gradient;
+
+		if (!normalized_step.isAllFinite() || normalized_step.norm_squared() < 1e-12f) {
+			break;
+		}
+
+		bool accepted = false;
+		bool projected_step_is_small = false;
+		float step_scale = 1.f;
+
+		for (int line_search = 0; line_search < JOINT_LINE_SEARCH_STEPS; ++line_search) {
+			Vector4f candidate = x;
+
+			for (int variable = 0; variable < 4; ++variable) {
+				candidate(variable) += step_scale * normalized_step(variable) * variable_scale(variable);
+			}
+
+			constrain_joint_solution(candidate, wing_limit, thrust_limit);
+
+			Vector4f projected_normalized_step;
+
+			for (int variable = 0; variable < 4; ++variable) {
+				projected_normalized_step(variable) = (candidate(variable) - x(variable)) / variable_scale(variable);
+			}
+
+			if (projected_normalized_step.norm_squared() < 1e-12f) {
+				projected_step_is_small = true;
+				break;
+			}
+
+			const Vector4f candidate_residual = calculate_joint_residual(candidate, input, residual_scale, nullptr);
+			const float candidate_cost = candidate_residual.norm_squared();
+
+			if (candidate_residual.isAllFinite() && PX4_ISFINITE(candidate_cost) && candidate_cost < cost) {
+				x = candidate;
+				damping = math::constrain(damping * 0.5f, 1e-6f, 1e6f);
+				accepted = true;
+				break;
+			}
+
+			step_scale *= 0.5f;
+		}
+
+		if (projected_step_is_small) {
+			break;
+		}
+
+		if (!accepted) {
+			damping = math::constrain(damping * 10.f, 1e-6f, 1e6f);
+		}
+	}
+
+	Vector4f actual_output;
+	evaluate_joint_model(x, input, actual_output, nullptr);
+
+	if (x.isAllFinite() && actual_output.isAllFinite()) {
+		_joint_solution = x;
+		_joint_solution_valid = true;
+		result.gamma[0] = x(0);
+		result.thrust[0] = x(1);
+		result.gamma[1] = x(2);
+		result.thrust[1] = x(3);
+		result.residual_model_fx = input.target(0) - actual_output(0);
+		result.residual_model_fz = input.target(1) - actual_output(1);
+
+	} else {
+		_joint_solution_valid = false;
+		result.residual_model_fx = input.target(0);
+		result.residual_model_fz = input.target(1);
+	}
+
+	return result;
+}
+
+/**
+ * @brief 根据 pitch 力矩目标和尾翼局部速度计算安全的归一化尾翼指令。
+ *
+ * @usage Run() 的模式0/1公共路径调用；不参与推进器和水翼的二维或四维求解。
+ * @param pitch_torque_cmd 期望 pitch 力矩，单位 N*m。
+ * @param speed_squared 尾翼模型使用的局部速度平方，单位 (m/s)^2。
+ * @param velocity_timestamp hydro_velocity 消息发布时间，单位 us。
+ * @param now 当前系统时间，单位 us。
+ * @return actuator_servos 使用的归一化尾翼输出，范围 [-1,1]；输入不可用时返回 0。
+ */
+float HydroAllocator::calculate_tail_servo(float pitch_torque_cmd, float speed_squared,
+		hrt_abstime velocity_timestamp, hrt_abstime now)
+{
+	const float tail_angle_limit = _param_hy_tail_max_a.get();
+	const float tail_moment_coefficient = _param_hy_pit_tq2act.get();
+	const float minimum_tail_speed = _param_hy_tail_v_min.get();
+
+	const bool velocity_fresh = (velocity_timestamp != 0) && (now >= velocity_timestamp)
+				    && ((now - velocity_timestamp) <= TAIL_VELOCITY_TIMEOUT);
+	const bool inputs_valid = PX4_ISFINITE(pitch_torque_cmd) && PX4_ISFINITE(speed_squared)
+				  && PX4_ISFINITE(tail_angle_limit) && PX4_ISFINITE(tail_moment_coefficient)
+				  && PX4_ISFINITE(minimum_tail_speed);
+
+	if (!velocity_fresh || !inputs_valid || speed_squared < 0.f || tail_angle_limit <= 1e-6f
+	    || tail_moment_coefficient <= 1e-6f || minimum_tail_speed < 0.f) {
+		return 0.f;
+	}
+
+	const float minimum_speed_squared = minimum_tail_speed * minimum_tail_speed;
+
+	if (speed_squared < minimum_speed_squared) {
+		// 低速时尾翼没有足够水动力权限；将 Hydro 增量置零，避免把不可实现的 M_cmd 转换成持续满舵。
+		// 注意：control_allocator 后续仍可能叠加 CA_SV_CS2_TRIM，因此这里的 0 不等于最终舵机物理中位。
+		return 0.f;
+	}
+
+	float tail_authority_blend = 1.f;
+
+	if (minimum_tail_speed > 1e-3f) {
+		// 从 V_min 到 2*V_min 使用 smoothstep 平滑恢复尾翼权限，避免越过门槛时 Hydro 增量从 0 瞬间跳到大舵量。
+		const float tail_speed = sqrtf(speed_squared);
+		const float transition_progress = math::constrain((tail_speed - minimum_tail_speed) / minimum_tail_speed,
+						  0.f, 1.f);
+		tail_authority_blend = transition_progress * transition_progress * (3.f - 2.f * transition_progress);
+	}
+
+	// 模型：M_tail = -K_tail * V_tail^2 * delta_tail。
+	// 乘以最大物理舵角后得到归一化满量程对应的最大 pitch 力矩。
+	const float full_scale_pitch_torque = tail_moment_coefficient * speed_squared * tail_angle_limit;
+
+	if (!PX4_ISFINITE(full_scale_pitch_torque) || full_scale_pitch_torque <= 1e-6f) {
+		return 0.f;
+	}
+
+	return tail_authority_blend * math::constrain(-pitch_torque_cmd / full_scale_pitch_torque, -1.f, 1.f);
+}
+
+/**
  * @brief 控制分配主循环。
  *
  * @usage 由 uORB 回调或 ScheduleDelayed() 触发；读取设定和状态，完成虚拟力分配、单侧非线性优化和执行器输出发布。
@@ -347,7 +832,7 @@ void HydroAllocator::Run()
 
 	// 话题：manual_control_setpoint
 	// 来源：遥控器 / QGroundControl手动输入。
-	// 作用：HY_ALLOCATE_MODE=1时直接生成执行器输出；正常分配时油门杆限制推进器最大推力。
+	// 作用：HY_ALLOCATE_MODE=2时直接生成执行器输出；模式0/1时油门杆限制推进器最大推力。
 	_manual_control_setpoint_sub.copy(&_manual_control_setpoint);
 
 	// 话题：vehicle_status
@@ -358,13 +843,17 @@ void HydroAllocator::Run()
 	// 只有自稳和手动导航模式允许产生非零执行器输出。
 	const bool navigation_output_allowed = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB)
 					       || (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);
-	const int32_t allocate_mode = _param_hy_allocate_mode.get(); ///< 0 为正常物理分配，1 为遥控器直通。
+	///< 0 现有分配，1 四维联合，2 遥控器直通。
+	const int32_t allocate_mode_value = _param_hy_allocate_mode.get();
 	///< 非法参数值按禁止输出处理。
-	const bool allocate_mode_valid = (allocate_mode == 0) || (allocate_mode == 1);
+	const bool allocate_mode_valid = (allocate_mode_value == static_cast<int32_t>(AllocationMode::Legacy))
+					 || (allocate_mode_value == static_cast<int32_t>(AllocationMode::Joint))
+					 || (allocate_mode_value == static_cast<int32_t>(AllocationMode::Manual));
 
 	const hrt_abstime now = hrt_absolute_time();
 
 	if (!navigation_output_allowed || !allocate_mode_valid) {
+		_joint_solution_valid = false;
 		actuator_motors_s hydro_motors_msg{0};
 		actuator_servos_s hydro_servos_msg{0};
 
@@ -382,8 +871,11 @@ void HydroAllocator::Run()
 		return;
 	}
 
-	if (allocate_mode == 1) {
-		// HY_ALLOCATE_MODE=1 时，无论当前是 STAB 还是 MANUAL，均绕过物理控制分配。
+	const AllocationMode allocate_mode = static_cast<AllocationMode>(allocate_mode_value);
+
+	if (allocate_mode == AllocationMode::Manual) {
+		// HY_ALLOCATE_MODE=2 时，无论当前是 STAB 还是 MANUAL，均绕过物理控制分配。
+		_joint_solution_valid = false;
 		actuator_motors_s hydro_motors_msg{0};
 		actuator_servos_s hydro_servos_msg{0};
 		hydro_motors_msg.timestamp = now;
@@ -416,9 +908,12 @@ void HydroAllocator::Run()
 					 1.f) * wing_lim_rad / wing_max_rad;
 		const float right_servo = math::constrain(manual_base_servo - manual_delta_servo, -1.f,
 					  1.f) * wing_lim_rad / wing_max_rad;
-
+		const float tail_servo = (_manual_control_setpoint.valid && PX4_ISFINITE(_manual_control_setpoint.aux1)) ?
+					 math::constrain(-_manual_control_setpoint.aux1, -1.f, 1.f) : 0.f;
 		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[0], left_servo);
 		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[1], right_servo);
+		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[2], tail_servo);
+
 		_hydro_servos_pub.publish(hydro_servos_msg);
 
 		ScheduleDelayed(100_ms);
@@ -428,16 +923,16 @@ void HydroAllocator::Run()
 
 	// 话题：vehicle_attitude
 	// 来源：估计器姿态输出。
-	// 作用：HY_ALLOCATE_MODE=0时使用当前俯仰角，将机体系期望力旋转到水翼分配所需坐标系。
+	// 作用：HY_ALLOCATE_MODE=0/1时使用当前俯仰角，将机体系期望力旋转到水翼分配所需坐标系。
 	_vehicle_attitude_sub.copy(&_vehicle_attitude);
 	Eulerf euler_angles(Quatf(_vehicle_attitude.q));
 	const float theta = euler_angles.theta();
 
-	// ---------------- MATLAB分配逻辑移植 ----------------
 	// 这里假设hydro_thrust_setpoint / hydro_torque_setpoint已经是物理量，单位分别为N和N*m。
 	const float Fx_cmd = _hydro_thrust_setpoint_msg.xyz[0];
 	const float Fz_cmd = _hydro_thrust_setpoint_msg.xyz[2];
 	const float L_cmd = _hydro_torque_setpoint_msg.xyz[0];
+	const float M_cmd = _hydro_torque_setpoint_msg.xyz[1];
 	const float N_cmd = _hydro_torque_setpoint_msg.xyz[2];
 
 	// 话题：hydro_velocity
@@ -446,60 +941,40 @@ void HydroAllocator::Run()
 	_hydro_velocity_sub.update(&_hydro_velocity_msg);
 	const float v2 = _hydro_velocity_msg.speed_squared;
 
-	// 分配矩阵所需参数，来自当前机体的水下执行器力臂参数。
-	const float yx1 = _params.hy_vxrt_yaw_r[0];
-	const float yx2 = _params.hy_vxrt_yaw_r[1];
-	const float yz1 = _params.hy_vzrt_rol_r[0];
-	const float yz2 = _params.hy_vzrt_rol_r[1];
+	// 尾翼 pitch 力矩继续独立解析分配；低速、速度消息过期或模型参数无效时，安全函数将 Hydro 增量置零。
+	const float tail_servo = calculate_tail_servo(M_cmd, v2, _hydro_velocity_msg.timestamp, now);
 
-	Vector<float, 4> tau_cmd;
-	tau_cmd(0) = Fx_cmd * cosf(theta) - Fz_cmd * sinf(theta);
-	tau_cmd(1) = Fx_cmd * sinf(theta) + Fz_cmd * cosf(theta);
-	tau_cmd(2) = L_cmd;
-	tau_cmd(3) = N_cmd;
+	const float max_thrust = _param_hy_max_thrust.get(); ///< 单推进器物理最大推力和归一化尺度，单位 N。
+	const float thrust_limit = (PX4_ISFINITE(_manual_control_setpoint.throttle)
+				    && PX4_ISFINITE(max_thrust) && max_thrust > 0.f) ?
+				   math::constrain((_manual_control_setpoint.throttle + 1.f) * 0.5f, 0.f, 1.f) * max_thrust : 0.f;
 
-	float Fxb1 = 0.f;
-	float Fxb2 = 0.f;
-	float Fzb1 = 0.f;
-	float Fzb2 = 0.f;
+	AutomaticAllocationInput allocation_input;
+	allocation_input.target(0) = Fx_cmd * cosf(theta) - Fz_cmd * sinf(theta);
+	allocation_input.target(1) = Fx_cmd * sinf(theta) + Fz_cmd * cosf(theta);
+	allocation_input.target(2) = L_cmd;
+	allocation_input.target(3) = N_cmd;
+	allocation_input.theta = theta;
+	allocation_input.v2 = v2;
+	allocation_input.thrust_limit = thrust_limit;
 
-	const float den_x = yx1 - yx2;
-	const float den_z = yz1 - yz2;
+	AutomaticAllocationResult allocation_result;
 
-	if (fabsf(den_x) < 1e-4f || fabsf(den_z) < 1e-4f) {
-		if (_last_allocation_warn == 0 || hrt_elapsed_time(&_last_allocation_warn) > 1_s) {
-			PX4_WARN("hydro allocation singular arms: den_x=%.4f den_z=%.4f", (double)den_x, (double)den_z);
-			_last_allocation_warn = hrt_absolute_time();
-		}
+	if (allocate_mode == AllocationMode::Legacy) {
+		// 模式0只进入原有分配函数；四维联合求解的状态和策略不会混入该路径。
+		_joint_solution_valid = false;
+		allocation_result = allocate_legacy(allocation_input);
 
 	} else {
-		Fxb1 = -(tau_cmd(3) + yx2 * tau_cmd(0)) / den_x;
-		Fxb2 = (tau_cmd(3) + yx1 * tau_cmd(0)) / den_x;
-		Fzb1 = (tau_cmd(2) - yz2 * tau_cmd(1)) / den_z;
-		Fzb2 = (yz1 * tau_cmd(1) - tau_cmd(2)) / den_z;
+		// 模式1只进入四维联合有约束求解函数。
+		allocation_result = allocate_joint(allocation_input);
 	}
 
-	// 使用 LM 求解左右水翼的攻角和推力。
-	_nf_params.theta = theta;
-	_nf_params.v2 = v2;
-
-	float x[2][2] = {
-		{0.f, 0.f},
-		{0.f, 0.f}
-	};
-
-	_nf_params.Fx = Fxb1;
-	_nf_params.Fz = Fzb1;
-	Vector2f residual_left = optim(x[0], _nf_params);
-
-	_nf_params.Fx = Fxb2;
-	_nf_params.Fz = Fzb2;
-	Vector2f residual_right = optim(x[1], _nf_params);
-
-	const float residual_fx = (residual_left(0) + residual_right(0)) * cosf(theta) +
-				  (residual_left(1) + residual_right(1)) * sinf(theta);
-	const float residual_fz = -(residual_left(0) + residual_right(0)) * sinf(theta) +
-				  (residual_left(1) + residual_right(1)) * cosf(theta);
+	// 两种自动分配方法都返回模型坐标 command-actual 残差；在公共出口旋转回上游 Fx/Fz 坐标系。
+	const float residual_fx = allocation_result.residual_model_fx * cosf(theta)
+				  + allocation_result.residual_model_fz * sinf(theta);
+	const float residual_fz = -allocation_result.residual_model_fx * sinf(theta)
+				  + allocation_result.residual_model_fz * cosf(theta);
 
 	hydro_allocation_residual_s hydro_allocation_residual_msg{0};
 
@@ -510,12 +985,14 @@ void HydroAllocator::Run()
 
 	// ---------------- 执行器输出：归一化并限幅 ----------------
 	const float wing_max_rad = _param_hy_wing_max_a.get();
-	x[0][0] = (wing_max_rad > 1e-6f) ? math::constrain(x[0][0] / wing_max_rad, -1.f, 1.f) : 0.f;
-	x[1][0] = (wing_max_rad > 1e-6f) ? math::constrain(x[1][0] / wing_max_rad, -1.f, 1.f) : 0.f;
-
-	const float max_thrust = _param_hy_max_thrust.get(); ///< 单推进器归一化所用的物理推力上限，单位 N。
-	x[0][1] = (max_thrust > 1e-6f) ? math::constrain(x[0][1] / max_thrust, 0.f, 1.f) : 0.f;
-	x[1][1] = (max_thrust > 1e-6f) ? math::constrain(x[1][1] / max_thrust, 0.f, 1.f) : 0.f;
+	const float left_servo = (wing_max_rad > 1e-6f) ?
+				 math::constrain(allocation_result.gamma[0] / wing_max_rad, -1.f, 1.f) : 0.f;
+	const float right_servo = (wing_max_rad > 1e-6f) ?
+				  math::constrain(allocation_result.gamma[1] / wing_max_rad, -1.f, 1.f) : 0.f;
+	const float left_motor = (max_thrust > 1e-6f) ?
+				 math::constrain(allocation_result.thrust[0] / max_thrust, 0.f, 1.f) : 0.f;
+	const float right_motor = (max_thrust > 1e-6f) ?
+				  math::constrain(allocation_result.thrust[1] / max_thrust, 0.f, 1.f) : 0.f;
 
 	actuator_motors_s hydro_motors_msg{0};
 	actuator_servos_s hydro_servos_msg{0};
@@ -525,11 +1002,12 @@ void HydroAllocator::Run()
 	hydro_servos_msg.timestamp = now;
 	hydro_servos_msg.timestamp_sample = _hydro_torque_setpoint_msg.timestamp_sample;
 
-	// HY_ALLOCATE_MODE=0 时，STAB 和 MANUAL 都发布正常物理分配结果。
-	set_motor_output(hydro_motors_msg, _params.hy_rt_idx[0], x[0][1]);
-	set_motor_output(hydro_motors_msg, _params.hy_rt_idx[1], x[1][1]);
-	set_servo_output(hydro_servos_msg, _params.hy_sv_idx[0], x[0][0]);
-	set_servo_output(hydro_servos_msg, _params.hy_sv_idx[1], x[1][0]);
+	// HY_ALLOCATE_MODE=0/1 时，STAB 和 MANUAL 都发布对应自动分配方法的结果。
+	set_motor_output(hydro_motors_msg, _params.hy_rt_idx[0], left_motor);
+	set_motor_output(hydro_motors_msg, _params.hy_rt_idx[1], right_motor);
+	set_servo_output(hydro_servos_msg, _params.hy_sv_idx[0], left_servo);
+	set_servo_output(hydro_servos_msg, _params.hy_sv_idx[1], right_servo);
+	set_servo_output(hydro_servos_msg, _params.hy_sv_idx[2], math::constrain(tail_servo, -1.f, 1.f));
 
 	// 话题：hydro_motors
 	// 来源：本控制分配器。
@@ -538,7 +1016,7 @@ void HydroAllocator::Run()
 
 	// 话题：hydro_servos
 	// 来源：本控制分配器。
-	// 作用：向执行器输出链路发送归一化后的左右水翼舵机指令。
+	// 作用：向执行器输出链路发送归一化后的左右水翼和尾翼舵机指令。
 	_hydro_servos_pub.publish(hydro_servos_msg);
 
 	hydro_allocation_residual_msg.timestamp = hrt_absolute_time();
