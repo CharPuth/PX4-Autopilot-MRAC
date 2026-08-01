@@ -147,10 +147,11 @@ PARAM_DEFINE_FLOAT(HY_MAN_YR_MAX, 1.2f);
 PARAM_DEFINE_FLOAT(HY_AIRSPD_MAX, 5.0f);
 
 /**
- * Minimum speed used by coordinated-turn yaw
+ * Minimum valid speed for coordinated-turn yaw
  *
- * Lower bound applied to the speed denominator in the coordinated-turn
- * yaw-rate formula. It must match the minimum speed at which the model is valid.
+ * Coordinated-turn yaw is disabled when measured speed is at or below this
+ * threshold. Above the threshold it is also used as the lower bound of the
+ * speed denominator. It must match the minimum speed at which the model is valid.
  *
  * @unit m/s
  * @min 0.5
@@ -159,5 +160,4 @@ PARAM_DEFINE_FLOAT(HY_AIRSPD_MAX, 5.0f);
  * @group Hydro Attitude Control
  */
 PARAM_DEFINE_FLOAT(HY_AIRSPD_STALL, 1.0f);
-
 

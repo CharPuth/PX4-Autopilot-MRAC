@@ -53,14 +53,15 @@ public:
 	~YawController() = default;
 
 	/**
-	 * @brief Calculates both euler and body yaw rate setpoints for coordinated turn based on current attitude and airspeed
+	 * @brief 功能：根据当前姿态、pitch 欧拉角速度和有效航速计算协调转弯 yaw 目标。
 	 *
-	 * @param roll_setpoint roll setpoint [rad]
-	 * @param euler_pitch_rate_setpoint euler pitch rate setpoint [rad/s]
-	 * @param roll estimated roll [rad]
-	 * @param pitch estimated pitch [rad]
-	 * @param airspeed airspeed [m/s]
-	 * @return Roll body rate setpoint [rad/s]
+	 * @usage HydroAttitudeControl 先计算本周期 pitch 欧拉角速度，再调用本函数得到 yaw 欧拉角速度和机体系角速度。
+	 * @param roll_setpoint roll 目标角，单位 rad；传入 0 可关闭协调转弯欧拉 yaw 项。
+	 * @param euler_pitch_rate_setpoint pitch 欧拉角速度目标，单位 rad/s。
+	 * @param roll 当前估计 roll，单位 rad。
+	 * @param pitch 当前估计 pitch，单位 rad。
+	 * @param airspeed 已确认有效且大于 0 的速度，单位 m/s。
+	 * @return yaw 机体系角速度目标，单位 rad/s；输入无效或倒置姿态时安全返回 0。
 	 */
 	float control_yaw(float roll_setpoint, float euler_pitch_rate_setpoint, float roll, float pitch,
 			  float airspeed);
@@ -71,7 +72,7 @@ public:
 	float get_body_rate_setpoint() { return _body_rate_setpoint; }
 
 private:
-	float _max_rate; ///< yaw 机体系目标角速度绝对限值，单位 rad/s。
+	float _max_rate{0.f}; ///< yaw 机体系目标角速度绝对限值，单位 rad/s。
 	float _euler_rate_setpoint{0.f}; ///< 最近一次计算的协调转弯 yaw 欧拉角速度目标，单位 rad/s。
 	float _body_rate_setpoint{0.f}; ///< 最近一次计算的 yaw 机体系角速度目标，单位 rad/s。
 };

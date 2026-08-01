@@ -38,6 +38,22 @@
 using namespace time_literals;
 
 static constexpr float MIN_COORDINATED_TURN_SPEED_M_S{0.1f}; ///< 协调转弯公式允许的最小分母，防止低速除零。
+static constexpr hrt_abstime ATTITUDE_INPUT_TIMEOUT{100_ms}; ///< vehicle_attitude 允许的最大消息年龄。
+static constexpr hrt_abstime CONTROL_INPUT_TIMEOUT{500_ms}; ///< 遥控、姿态目标和 Hydro 速度允许的最大消息年龄。
+
+/**
+ * @brief 判断 PX4 本地单调时钟时间戳是否仍在允许年龄内。
+ *
+ * @usage 仅用于由本机 hrt_absolute_time() 时钟域生成的 uORB timestamp；不能传入 UTC、GPS 或未对齐的外部时钟。
+ * @param message_timestamp 消息发布时间，单位 us，必须与 now 同属 PX4 启动后的 hrt 时钟域。
+ * @param now 本轮调用 hrt_absolute_time() 得到的当前时间，单位 us。
+ * @param timeout 允许的最大消息年龄，单位 us。
+ * @return true 表示时间戳非零、不在未来且消息年龄未超过 timeout；否则返回 false。
+ */
+static bool is_timestamp_fresh(hrt_abstime message_timestamp, hrt_abstime now, hrt_abstime timeout)
+{
+	return message_timestamp != 0 && now >= message_timestamp && (now - message_timestamp) <= timeout;
+}
 
 /**
  * @brief 构造 HydroAttitudeControl 模块对象。
@@ -111,9 +127,30 @@ void HydroAttitudeControl::parameters_update()
 }
 
 /**
+ * @brief 发布 Hydro 三轴角速度目标。
+ *
+ * @usage Run() 在控制输入有效时发布计算结果，在输入无效、过期或模式不允许时发布零目标并请求重置积分。
+ * @param body_rates_setpoint FRD 机体系三轴目标角速度，顺序为 roll、pitch、yaw，单位 rad/s。
+ * @param reset_integral true 表示 HydroRateControl 应在消费该消息时清空角速度环积分。
+ * @param now 当前单调时钟时间，单位 us，同时作为消息发布时间。
+ * @return 无；输出通过 hydro_rates_setpoint uORB 话题发布。
+ */
+void HydroAttitudeControl::publish_rates_setpoint(const matrix::Vector3f &body_rates_setpoint, bool reset_integral,
+		hrt_abstime now)
+{
+	_rates_sp = {};
+	_rates_sp.timestamp = now;
+	_rates_sp.roll = body_rates_setpoint(0);
+	_rates_sp.pitch = body_rates_setpoint(1);
+	_rates_sp.yaw = body_rates_setpoint(2);
+	_rates_sp.reset_integral = reset_integral;
+	_rate_sp_pub.publish(_rates_sp);
+}
+
+/**
  * @brief 姿态控制主循环。
  *
- * @usage 由 vehicle_attitude 更新或 20ms 备用调度触发；STAB 下由三轴姿态控制器生成目标角速率。
+ * @usage 由 vehicle_attitude 更新或 20ms 备用调度触发；STAB/MANUAL 下生成目标角速率，输入失效时发布零目标。
  * @param 无。
  * @return 无。
  */
@@ -127,90 +164,96 @@ void HydroAttitudeControl::Run()
 
 	perf_begin(_loop_perf);
 
-	// only run controller if attitude changed
+	// 姿态更新立即执行；20 ms 备用调度用于参数、模式和输入超时处理。
 	if (_att_sub.updated() || (hrt_elapsed_time(&_last_run) > 20_ms)) {
 
-		// params update
 		if (_parameter_update_sub.updated()) {
 			parameter_update_s pupdate{};
 			_parameter_update_sub.copy(&pupdate);
-
-			// update parameters from storage
 			updateParams();
 			parameters_update();
 		}
 
+		const hrt_abstime now = hrt_absolute_time();
+		_last_run = now;
+
 		vehicle_attitude_s att{}; ///< 本轮读取到的当前姿态消息。
+		const bool attitude_available = _att_sub.copy(&att);
+		const bool attitude_fresh = attitude_available
+					    && is_timestamp_fresh(att.timestamp, now, ATTITUDE_INPUT_TIMEOUT);
+		const bool attitude_finite = attitude_available && PX4_ISFINITE(att.q[0]) && PX4_ISFINITE(att.q[1])
+					     && PX4_ISFINITE(att.q[2]) && PX4_ISFINITE(att.q[3]);
 
-		if (_att_sub.copy(&att)) {
-			_last_run = att.timestamp_sample;
-
-			// 将当前姿态四元数转换为旋转矩阵，供三轴姿态控制器使用。
+		if (attitude_fresh && attitude_finite) {
+			// vehicle_attitude.timestamp 与 now 同属本机 hrt 时钟；timestamp_sample 只表示姿态所基于的采样时刻。
 			_R = matrix::Quatf(att.q);
+		}
+
+		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
+		_hydro_velocity_sub.update(&_hydro_velocity);
+		_att_sp_sub.update(&_att_sp);
+
+		// 这些 timestamp 均由 PX4 本机 hrt_absolute_time() 写入，可与本轮 now 直接比较。
+		const bool manual_yaw_valid = _manual_control_setpoint.valid && PX4_ISFINITE(_manual_control_setpoint.yaw)
+					      && is_timestamp_fresh(_manual_control_setpoint.timestamp, now,
+							      CONTROL_INPUT_TIMEOUT);
+		const float manual_yaw = manual_yaw_valid ? math::constrain(_manual_control_setpoint.yaw, -1.f, 1.f) : 0.f;
+
+		_vehicle_status_sub.update(&_vehicle_status);
+		const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
+		const bool in_manual = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);
+
+		const bool attitude_setpoint_fresh = is_timestamp_fresh(_att_sp.timestamp, now, CONTROL_INPUT_TIMEOUT);
+		const bool attitude_setpoint_valid = attitude_setpoint_fresh && PX4_ISFINITE(_att_sp.roll_body)
+						     && PX4_ISFINITE(_att_sp.pitch_body);
+
+		if ((in_stab || in_manual) && attitude_fresh && attitude_finite && attitude_setpoint_valid) {
+			const matrix::Eulerf euler_angles(_R); ///< 当前姿态欧拉角，用于 roll/pitch 姿态误差计算。
+
+			const float configured_min_speed = _param_hy_airspd_stall.get();
+			const float configured_max_speed = _param_hy_airspd_max.get();
+			const float minimum_model_speed = PX4_ISFINITE(configured_min_speed) ?
+							  fmaxf(configured_min_speed, MIN_COORDINATED_TURN_SPEED_M_S) :
+							  MIN_COORDINATED_TURN_SPEED_M_S;
+			const float maximum_model_speed = PX4_ISFINITE(configured_max_speed) ?
+							  fmaxf(configured_max_speed, minimum_model_speed) : minimum_model_speed;
+			const bool velocity_fresh = is_timestamp_fresh(_hydro_velocity.timestamp, now, CONTROL_INPUT_TIMEOUT);
+			const bool velocity_valid = velocity_fresh && PX4_ISFINITE(_hydro_velocity.speed_squared)
+						    && _hydro_velocity.speed_squared >= 0.f;
+			const float measured_speed = velocity_valid ? sqrtf(_hydro_velocity.speed_squared) : 0.f;
+			// HY_AIRSPD_STALL 是协调转弯模型的最低有效速度，而不是低速时强行代入的虚拟速度。
+			// 先用原始实测速度判定模型是否有效，只有达到门槛后才做上下限约束。
+			const bool coordinated_turn_enabled = velocity_valid && PX4_ISFINITE(measured_speed)
+							      && measured_speed > minimum_model_speed;
+			const float coordinated_turn_speed = coordinated_turn_enabled ?
+							     math::constrain(measured_speed, minimum_model_speed, maximum_model_speed) :
+							     minimum_model_speed;
+			const float coordinated_roll_setpoint = coordinated_turn_enabled ? _att_sp.roll_body : 0.f;
+
+			_roll_ctrl.control_roll(_att_sp.roll_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
+						euler_angles.theta());
+			_pitch_ctrl.control_pitch(_att_sp.pitch_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
+						  euler_angles.theta());
+			_yaw_ctrl.control_yaw(coordinated_roll_setpoint, _pitch_ctrl.get_euler_rate_setpoint(),
+					      euler_angles.phi(), euler_angles.theta(), coordinated_turn_speed);
+
+			matrix::Vector3f body_rates_setpoint(_roll_ctrl.get_body_rate_setpoint(),
+							     _pitch_ctrl.get_body_rate_setpoint(),
+							     _yaw_ctrl.get_body_rate_setpoint());
+
+			// manual_control_setpoint.yaw 的正方向就是 FRD 正 yaw；STAB 与 MANUAL 必须使用同一符号约定。
+			body_rates_setpoint(2) = math::constrain(body_rates_setpoint(2)
+						 + manual_yaw * _param_hy_man_yr_max.get(),
+						 -_param_hy_y_rmax.get(), _param_hy_y_rmax.get());
+			publish_rates_setpoint(body_rates_setpoint, false, now);
 
 		} else {
-			// 没有可读取的姿态消息时，使用当前时间维护备用调度时间戳。
-			_last_run = hrt_absolute_time();
+			// 模式不允许或任一关键输入过期时，显式覆盖 HydroRateControl 的旧目标并清空积分。
+			publish_rates_setpoint(matrix::Vector3f{}, true, now);
 		}
-
-		_manual_control_setpoint_sub.update(&_manual_control_setpoint);   // 更新遥控器数据
-		_hydro_velocity_sub.update(&_hydro_velocity);   // 订阅速度信息，用于协调转弯
-		float speed = math::constrain(sqrtf(_hydro_velocity.speed_squared), _param_hy_airspd_stall.get(),
-					      _param_hy_airspd_max.get());
-
-		_vehicle_status_sub.update(&_vehicle_status); // 订阅 nav_state，判断当前是否为 STAB 模式。
-		const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);   // 自稳模式
-		const bool in_manual = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);   // 手动模式
-
-		if (in_stab
-		    || in_manual) {   // 自稳模式下，roll/pitch 角度目标 -> roll/pitch 角速率目标，yaw 角速率目标来自遥控器指令
-
-			// 订阅来自 HydroPositionControl 的 attitude setpoint
-			if (_att_sp_sub.update(&_att_sp)) {
-
-				if (PX4_ISFINITE(_att_sp.roll_body) && PX4_ISFINITE(_att_sp.pitch_body)) {
-
-					matrix::Vector3f body_rates_setpoint{NAN, NAN, NAN};   // 三轴角速率目标值
-
-					const matrix::Eulerf euler_angles(_R); ///< 当前姿态欧拉角，用于 roll/pitch 姿态误差计算。
-
-					_roll_ctrl.control_roll(_att_sp.roll_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
-								euler_angles.theta());
-					_pitch_ctrl.control_pitch(_att_sp.pitch_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
-								  euler_angles.theta());
-					// 根据本轮 pitch 欧拉角速度、姿态和实测/回退速度计算本轮协调转弯 yaw 角速度。
-					_yaw_ctrl.control_yaw(_att_sp.roll_body, _pitch_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
-							      euler_angles.theta(), speed);
-
-					// 将三轴姿态控制器计算的机体角速率目标统一写入输出向量。
-					body_rates_setpoint = matrix::Vector3f(_roll_ctrl.get_body_rate_setpoint(),
-									       _pitch_ctrl.get_body_rate_setpoint(),
-									       _yaw_ctrl.get_body_rate_setpoint());
-
-					// 在协调转弯 yaw 角速度上叠加遥控器 yaw 分量
-					// 协调转弯项和遥控器项相加后再次限幅，保证最终 yaw 目标不超过 HY_Y_RMAX。
-					body_rates_setpoint(2) = math::constrain(body_rates_setpoint(2) - math::constrain(_manual_control_setpoint.yaw, -1.f,
-								 1.f) * _param_hy_man_yr_max.get(), -_param_hy_y_rmax.get(), _param_hy_y_rmax.get());
-
-					_rates_sp = {};    // 角速率目标结构体
-					_rates_sp.timestamp = hrt_absolute_time();
-					_rates_sp.roll = body_rates_setpoint(0);
-					_rates_sp.pitch = body_rates_setpoint(1);
-					_rates_sp.yaw = body_rates_setpoint(2);
-
-					_rate_sp_pub.publish(_rates_sp);
-
-				}
-			}
-
-			// 因为每20ms会调度运行这个代码，有可能会出现刚好没有_att_sp_sub更新的情况，此时如果发布NAN的话不太妥当。
-		}
-
 	}
 
-	// backup schedule
 	ScheduleDelayed(20_ms);
-
 	perf_end(_loop_perf);
 }
 

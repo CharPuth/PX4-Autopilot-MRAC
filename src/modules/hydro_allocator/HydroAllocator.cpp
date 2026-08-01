@@ -42,7 +42,7 @@ static constexpr int JOINT_MAX_ITERATIONS = 8; ///< 模式1单周期最多执行
 static constexpr int JOINT_LINE_SEARCH_STEPS = 5; ///< 每次四维 LM 更新最多尝试的回溯步数。
 static constexpr float JOINT_INITIAL_DAMPING = 0.05f; ///< 归一化四维 LM 的初始阻尼。
 static constexpr float JOINT_MIN_SCALE = 1e-3f; ///< 残差和变量归一化尺度的最小正值。
-static constexpr hrt_abstime TAIL_VELOCITY_TIMEOUT =
+static constexpr hrt_abstime VELOCITY_REFRESH_TIMEOUT =
 	500_ms; ///< 尾翼允许使用的 hydro_velocity 最大消息年龄。
 
 /**
@@ -761,7 +761,7 @@ float HydroAllocator::calculate_tail_servo(float pitch_torque_cmd, float speed_s
 	const float minimum_tail_speed = _param_hy_tail_v_min.get();
 
 	const bool velocity_fresh = (velocity_timestamp != 0) && (now >= velocity_timestamp)
-				    && ((now - velocity_timestamp) <= TAIL_VELOCITY_TIMEOUT);
+				    && ((now - velocity_timestamp) <= VELOCITY_REFRESH_TIMEOUT);
 	const bool inputs_valid = PX4_ISFINITE(pitch_torque_cmd) && PX4_ISFINITE(speed_squared)
 				  && PX4_ISFINITE(tail_angle_limit) && PX4_ISFINITE(tail_moment_coefficient)
 				  && PX4_ISFINITE(minimum_tail_speed);

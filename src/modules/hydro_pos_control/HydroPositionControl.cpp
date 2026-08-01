@@ -507,11 +507,11 @@ void HydroPositionControl::Run()
 
 		} else {
 			// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
-			att_sp.pitch_body = constrain_finite(_manual_control_setpoint.pitch * _manual_pitch_max, -_manual_pitch_max,
+			att_sp.pitch_body = constrain_finite(_manual_control_setpoint.aux1 * _manual_pitch_max, -_manual_pitch_max,
 							     _manual_pitch_max);
 		}
 
-		// yaw 目标保持为当前机体 yaw 角。
+		// 当前 HydroAttitudeControl 采用 yaw-rate 控制，不消费 yaw_body；保留当前 yaw 仅用于消息语义和日志观察。
 		att_sp.yaw_body = current_yaw;
 		_attitude_sp_pub.publish(att_sp);
 
@@ -785,7 +785,7 @@ void HydroPositionControl::Run()
 						     _manual_pitch_max);
 	}
 
-	// yaw 轴保持当前角度。
+	// 当前 HydroAttitudeControl 采用 yaw-rate 控制，不消费 yaw_body；该字段不是航向保持目标。
 	att_sp.yaw_body = current_yaw;
 	// Fx/Fz 通过 hydro_thrust_setpoint 单独发布，单位是 N；不要写入标准归一化 thrust_body。
 	_attitude_sp_pub.publish(att_sp);

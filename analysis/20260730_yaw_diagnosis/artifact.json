@@ -1,0 +1,4884 @@
+{
+  "surface": "report",
+  "manifest": {
+    "version": 1,
+    "surface": "report",
+    "title": "2026-07-30 滑行单向偏航与 yaw 杆失效诊断",
+    "description": "基于 log_161 的遥控输入、协调转弯、Hydro控制分配和PWM输出链诊断。",
+    "generatedAt": "2026-07-30T15:45:45.823832Z",
+    "cards": [
+      {
+        "id": "yaw_input_span",
+        "description": "34帧 manual_control_setpoint 中 yaw 的最大值减最小值，归一化量纲。",
+        "dataset": "summary",
+        "sourceId": "log161_csv",
+        "metrics": [
+          {
+            "label": "yaw杆量范围",
+            "field": "manual_yaw_span",
+            "format": "number"
+          }
+        ]
+      },
+      {
+        "id": "heading_change",
+        "description": "vehicle_attitude 首末有效四元数的展开 yaw 差，单位 deg。",
+        "dataset": "summary",
+        "sourceId": "log161_csv",
+        "metrics": [
+          {
+            "label": "PX4相对yaw变化(°)",
+            "field": "vehicle_yaw_change_deg",
+            "format": "number"
+          }
+        ]
+      },
+      {
+        "id": "allocation_match",
+        "description": "roll>0.01 阶段 Hydro yaw 命令与电机差动等效yaw力矩的Pearson相关系数。",
+        "dataset": "summary",
+        "sourceId": "log161_model",
+        "metrics": [
+          {
+            "label": "分配链相关系数",
+            "field": "allocation_correlation",
+            "format": "number"
+          }
+        ]
+      }
+    ],
+    "charts": [
+      {
+        "id": "rc_channel_chart",
+        "title": "原始 RC1 与 RC4 输入",
+        "subtitle": "RC4始终在yaw死区内；可见变化发生在PX4映射为roll的RC1。",
+        "showDescription": true,
+        "type": "line",
+        "dataset": "rc_channels",
+        "sourceId": "log161_csv",
+        "encodings": {
+          "x": {
+            "field": "time_s",
+            "type": "quantitative",
+            "label": "日志时间",
+            "unit": "s"
+          },
+          "y": {
+            "field": "pwm_us",
+            "type": "quantitative",
+            "label": "RC脉宽",
+            "unit": "us"
+          },
+          "color": {
+            "field": "series",
+            "type": "nominal",
+            "label": "通道"
+          },
+          "tooltip": [
+            {
+              "field": "mapped_axis",
+              "type": "text",
+              "label": "PX4映射轴"
+            },
+            {
+              "field": "channel",
+              "type": "number",
+              "label": "RC通道"
+            }
+          ]
+        },
+        "xAxisTitle": "日志时间 (s)",
+        "yAxisTitle": "RC输入 (us)",
+        "valueFormat": "number",
+        "layout": "full"
+      },
+      {
+        "id": "yaw_model_chart",
+        "title": "协调转弯 yaw-rate 与反解 Hydro yaw-rate 目标",
+        "subtitle": "roll>0.01阶段；两条曲线同向且高度相关，单位rad/s。",
+        "showDescription": true,
+        "type": "line",
+        "dataset": "yaw_model",
+        "sourceId": "log161_model",
+        "encodings": {
+          "x": {
+            "field": "time_s",
+            "type": "quantitative",
+            "label": "日志时间",
+            "unit": "s"
+          },
+          "y": {
+            "field": "yaw_rate_rad_s",
+            "type": "quantitative",
+            "label": "yaw-rate",
+            "unit": "rad/s"
+          },
+          "color": {
+            "field": "series",
+            "type": "nominal",
+            "label": "目标来源"
+          },
+          "tooltip": [
+            {
+              "field": "manual_roll_normalized",
+              "type": "quantitative",
+              "label": "roll杆量"
+            },
+            {
+              "field": "actual_roll_deg",
+              "type": "quantitative",
+              "label": "实际roll",
+              "unit": "deg"
+            },
+            {
+              "field": "speed_used_m_s",
+              "type": "quantitative",
+              "label": "公式速度",
+              "unit": "m/s"
+            }
+          ]
+        },
+        "xAxisTitle": "日志时间 (s)",
+        "yAxisTitle": "yaw-rate (rad/s)",
+        "valueFormat": "number",
+        "layout": "full"
+      },
+      {
+        "id": "heading_chart",
+        "title": "PX4姿态与动捕的相对 yaw 变化",
+        "subtitle": "各自首个有效样本归零；两套姿态源均记录到正向转动。",
+        "showDescription": true,
+        "type": "line",
+        "dataset": "relative_heading",
+        "sourceId": "log161_csv",
+        "encodings": {
+          "x": {
+            "field": "time_s",
+            "type": "quantitative",
+            "label": "日志时间",
+            "unit": "s"
+          },
+          "y": {
+            "field": "relative_yaw_deg",
+            "type": "quantitative",
+            "label": "相对yaw",
+            "unit": "deg"
+          },
+          "color": {
+            "field": "series",
+            "type": "nominal",
+            "label": "姿态源"
+          },
+          "tooltip": [
+            {
+              "field": "source_frame",
+              "type": "text",
+              "label": "说明"
+            }
+          ]
+        },
+        "xAxisTitle": "日志时间 (s)",
+        "yAxisTitle": "相对 yaw (deg)",
+        "valueFormat": "number",
+        "layout": "full"
+      },
+      {
+        "id": "allocation_chart",
+        "title": "Hydro yaw 力矩命令与电机差动等效力矩",
+        "subtitle": "每点为一帧有效actuator_motors；接近y=x表示分配器保持了yaw命令。",
+        "showDescription": true,
+        "type": "scatter",
+        "dataset": "allocation",
+        "sourceId": "log161_model",
+        "encodings": {
+          "x": {
+            "field": "hydro_yaw_cmd_nm",
+            "type": "quantitative",
+            "label": "Hydro yaw命令",
+            "unit": "N·m"
+          },
+          "y": {
+            "field": "motor_diff_equiv_nm",
+            "type": "quantitative",
+            "label": "电机差动等效yaw力矩",
+            "unit": "N·m"
+          },
+          "tooltip": [
+            {
+              "field": "time_s",
+              "type": "quantitative",
+              "label": "日志时间",
+              "unit": "s"
+            },
+            {
+              "field": "standard_yaw_cmd_nm",
+              "type": "quantitative",
+              "label": "标准PX4 yaw命令",
+              "unit": "N·m"
+            },
+            {
+              "field": "pwm_diff_us",
+              "type": "quantitative",
+              "label": "PWM差动",
+              "unit": "us"
+            },
+            {
+              "field": "turn_interval",
+              "type": "text",
+              "label": "阶段"
+            }
+          ]
+        },
+        "xAxisTitle": "Hydro yaw命令 (N·m)",
+        "yAxisTitle": "电机差动等效yaw力矩 (N·m)",
+        "valueFormat": "number",
+        "layout": "full"
+      }
+    ],
+    "tables": [
+      {
+        "id": "evidence_table",
+        "title": "控制链分层判定",
+        "subtitle": "从遥控器输入到PWM输出逐层定位；硬件结论保留测量边界。",
+        "showDescription": true,
+        "dataset": "evidence",
+        "sourceId": "log161_model",
+        "defaultSort": {
+          "field": "层级",
+          "direction": "asc"
+        },
+        "density": "spacious",
+        "layout": "full",
+        "columns": [
+          {
+            "field": "层级",
+            "label": "层级",
+            "type": "text"
+          },
+          {
+            "field": "直接证据",
+            "label": "直接证据",
+            "type": "text"
+          },
+          {
+            "field": "判定",
+            "label": "判定",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "id": "log161_csv",
+        "label": "2026-07-30 log_161 CSV 话题",
+        "path": "csv/20260730",
+        "query": {
+          "engine": "python/pandas",
+          "description": "按微秒时间戳对齐遥控器、姿态、Hydro力矩、执行器和PWM话题。",
+          "language": "python",
+          "executed_at": "2026-07-30T15:45:45.823832Z",
+          "tables_used": [
+            "manual_control_setpoint",
+            "input_rc",
+            "vehicle_attitude",
+            "vehicle_mocap_odometry",
+            "vehicle_angular_velocity",
+            "hydro_velocity",
+            "hydro_torque_setpoint",
+            "vehicle_torque_setpoint",
+            "actuator_motors",
+            "actuator_outputs"
+          ],
+          "filters": [
+            "仅使用 log_161_2026-7-30-22-55-46",
+            "控制分配比较阶段定义为 manual_control_setpoint.roll > 0.01",
+            "排除 NaN 执行器样本和无效四元数样本"
+          ],
+          "metric_definitions": [
+            "相对yaw角=unwrap(yaw)-各姿态源首个有效yaw，单位deg",
+            "电机差动等效yaw力矩=-r0*Tmax*control[1]-r1*Tmax*control[0]，单位N*m",
+            "Pearson r 使用同一发布时间轴插值后的有限样本"
+          ]
+        }
+      },
+      {
+        "id": "log161_model",
+        "label": "log_161 CSV 与 ULog 参数快照的代码模型复算",
+        "path": "analysis/20260730_yaw_diagnosis/analyze_yaw.py",
+        "query": {
+          "engine": "python/pyulog/pandas",
+          "description": "用本次 ULog 参数和当前 Hydro 控制公式反解 yaw-rate 目标并复算协调转弯项。",
+          "language": "python",
+          "executed_at": "2026-07-30T15:45:45.823832Z",
+          "tables_used": [
+            "20260730/log_161_2026-7-30-22-55-46.ulg.initial_parameters",
+            "csv/20260730/log_161_*"
+          ],
+          "filters": [
+            "yaw-rate反解仅在HY_YR_I=HY_YR_D=HY_RLL_TO_YAW_FF=TRIM_YAW=0且力矩未限幅时成立",
+            "协调转弯估计省略 -sin(roll)*pitch_euler_rate_setpoint 耦合项"
+          ],
+          "metric_definitions": [
+            "反解yaw-rate目标=(N_cmd+HY_YR_P*r_actual)/(HY_YR_P+HY_YR_FF)",
+            "协调转弯主项=cos(roll)*cos(pitch)*tan(constrained_roll)*cos(pitch)*g/speed",
+            "speed=clip(sqrt(hydro_velocity.speed_squared),HY_AIRSPD_STALL,HY_AIRSPD_MAX)"
+          ]
+        }
+      }
+    ],
+    "blocks": [
+      {
+        "id": "title",
+        "type": "markdown",
+        "body": "# 2026-07-30 滑行单向偏航与 yaw 杆失效诊断"
+      },
+      {
+        "id": "technical_summary",
+        "type": "markdown",
+        "body": "## 技术结论\n\n- **yaw 杆没有进入控制器。** `RC_MAP_YAW=4`，但 RC4 全程只有 **1504–1505 us**；相对 `RC4_TRIM=1497 us` 的最大偏移只有 **8 us**，仍在 `RC4_DZ=10 us` 内。因此 34 帧 `manual_control_setpoint.yaw` 全部为 **0**，代码中“加到 yaw-rate”这一项实际加的是 0。\n- **单向偏航是上游主动命令，不是分配器自己偏。** 同一时段 RC1 从 **1493** 变化到 **1549 us**，PX4 把它映射为 roll；归一化 roll 最大 **0.080**。当前协调转弯控制把正 roll 转成正 yaw-rate。roll>0.01 阶段，协调转弯主项均值 **0.412 rad/s**，由实际 Hydro yaw 力矩反解的 yaw-rate 目标均值 **0.423 rad/s**，二者相关系数 **0.949**。\n- **分配与 PWM 链路在正确执行这个正 yaw 请求。** Hydro yaw 力矩与左右电机差动等效力矩的相关系数为 **0.9996**、平均绝对误差 **0.0042 N·m**；归一化电机差动与 MAIN 4/5 PWM 差动的相关系数为 **0.9999**。\n- **实际航向确实同向变化。** `vehicle_attitude` 的相对 yaw 增加 **34.1°**，独立的动捕姿态增加 **40.8°**。这支持“执行器在响应正 yaw 命令”，不支持“控制分配吞掉 yaw”。\n\n结论排序：**首要问题是遥控器通道/映射层；第二个设计问题是滑行阶段仍启用了固定翼式协调转弯 yaw；控制分配不是根因。** 如果这段日志对应你拨动物理 yaw 杆，那么它最可能被发成了 RC1/roll，而不是 RC4/yaw。"
+      },
+      {
+        "id": "summary_metrics",
+        "type": "metric-strip",
+        "cardIds": [
+          "yaw_input_span",
+          "heading_change",
+          "allocation_match"
+        ]
+      },
+      {
+        "id": "rc_finding",
+        "type": "markdown",
+        "body": "## yaw 杆信号在控制器之前就丢失了\n\n下图直接比较原始 RC1 和 RC4。RC4 几乎是一条水平线，且始终在 yaw 通道死区内；RC1 却随操作明显变化。参数快照为 `RC_MAP_ROLL=1`、`RC_MAP_YAW=4`，所以 PX4 把变化解释成 roll，而不是 yaw。\n\n这不能仅凭飞控日志区分“发射机通道顺序错误、发射机 mixer 配置错误、接收机通道映射错误或物理 yaw 摇杆故障”。但它已经排除了姿态控制器和 HydroAllocator 对 yaw 杆量的吞噬：它们收到的 yaw 本来就是 0。"
+      },
+      {
+        "id": "rc_chart_block",
+        "type": "chart",
+        "chartId": "rc_channel_chart",
+        "layout": "full"
+      },
+      {
+        "id": "coordinated_finding",
+        "type": "markdown",
+        "body": "## 正 roll 通过协调转弯公式生成了持续正 yaw-rate\n\nHydroPositionControl 用 `manual_control_setpoint.roll × HY_POS_R_MAX` 生成 roll 角目标；HydroAttitudeControl 随后按 `tan(roll)·cos(pitch)·g/airspeed` 生成协调转弯 yaw-rate，并再叠加 yaw 杆项。本次速度虽然低于 1 m/s，但分母被 `HY_AIRSPD_STALL=1.0 m/s` 下限夹住，因此协调转弯项没有被关闭。\n\n下图把协调转弯主项与由 `hydro_torque_setpoint.xyz[2]` 反解的实际 Hydro yaw-rate 目标放在一起。两者在 roll>0.01 阶段的相关系数为 **0.949**，平均绝对差 **0.019 rad/s**。这说明单向 yaw 目标主要来自协调转弯，而不是硬件随机偏置。"
+      },
+      {
+        "id": "yaw_model_chart_block",
+        "type": "chart",
+        "chartId": "yaw_model_chart",
+        "layout": "full"
+      },
+      {
+        "id": "heading_finding",
+        "type": "markdown",
+        "body": "## 两套姿态源都记录到同向航向变化\n\n下图只比较各自首帧后的相对 yaw，以消除 PX4 姿态系和动捕坐标系的固定零位差。两套独立姿态源都显示正向转动；差值来自采样窗口、坐标变换和首帧有效性，不影响方向判断。"
+      },
+      {
+        "id": "heading_chart_block",
+        "type": "chart",
+        "chartId": "heading_chart",
+        "layout": "full"
+      },
+      {
+        "id": "allocation_finding",
+        "type": "markdown",
+        "body": "## Hydro 分配器把正 yaw 力矩转换成了正确方向的电机差动\n\n本次 `HY_ALLOCATE_MODE=1`，`HY_RT0_IDX=2`、`HY_RT1_IDX=1`，左右 yaw 力臂为 ±0.1 m、单电机归一化尺度为 30 N。由这些参数可把 `actuator_motors.control[0]-control[1]` 换算成等效 yaw 力矩。\n\n在 roll>0.01 阶段，Hydro yaw 命令均值 **0.152 N·m**，电机差动等效值均值 **0.157 N·m**，而标准 PX4 `vehicle_torque_setpoint` 的 yaw 均值仅 **-0.003 N·m**。散点几乎落在 y=x 附近，说明输出差动主要由 Hydro 正 yaw 命令决定。"
+      },
+      {
+        "id": "allocation_chart_block",
+        "type": "chart",
+        "chartId": "allocation_chart",
+        "layout": "full"
+      },
+      {
+        "id": "evidence_table_block",
+        "type": "table",
+        "tableId": "evidence_table",
+        "layout": "full"
+      },
+      {
+        "id": "scope",
+        "type": "markdown",
+        "body": "## 数据范围、定义与复算方法\n\n- 数据：`log_161_2026-7-30-22-55-46`，约 **6.63 s**，全程已解锁、`nav_state=15`（STAB），ULog 报告无 dropout。\n- yaw 输入证据：`input_rc.values[3]`、`manual_control_setpoint.yaw` 和本次 `RC_MAP_*`/校准参数。\n- 实际转动证据：`vehicle_attitude`、`vehicle_mocap_odometry`、`vehicle_angular_velocity.xyz[2]`。\n- 控制输出证据：`hydro_torque_setpoint.xyz[2]`、合并后的 `actuator_motors.control[0:2]` 和 `actuator_outputs.output[3:5]`。\n- yaw-rate 目标未直接记录。由于本次 `HY_YR_I=HY_YR_D=HY_RLL_TO_YAW_FF=TRIM_YAW=0` 且未触及 ±5 N·m 限幅，使用 `r_sp=(N_cmd+P·r)/(P+FF)` 反解。\n- 协调转弯复算保留主要项，但省略 `-sin(roll)·pitch_euler_rate_setpoint` 耦合项；因此这里只把高相关性作为机制验证，不把两条曲线的逐点差异解释为硬件误差。"
+      },
+      {
+        "id": "limitations",
+        "type": "markdown",
+        "body": "## 限制、硬件边界与稳健性\n\n- CSV 没有记录 `hydro_rates_setpoint`、`hydro_attitude_setpoint` 和分配器原始 `hydro_motors`，所以报告对 yaw-rate 目标和 Hydro 独立电机输出使用了代码公式反解；结论由原始 RC、最终电机/PWM以及两套姿态源交叉验证。\n- `actuator_outputs` 证明飞控驱动命令已到 PWM 层，但不测量电机转速、螺旋桨推力、电流或机械安装。左右推进器推力不一致、旋向/桨型错误、ESC 校准差或结构阻力仍需台架检查。\n- 日志没有“操作者开始拨 yaw 杆”的人工事件标记。只有在你确认 RC1 变化阶段确实拨的是物理 yaw 杆时，才能把“通道顺序错位”从高概率提升为直接确认。\n- 当前现象不需要硬件故障就能解释：上游已经生成正 yaw 目标，分配/PWM和实际航向都沿该方向变化。"
+      },
+      {
+        "id": "recommendations",
+        "type": "markdown",
+        "body": "## 修复和复测顺序\n\n1. **先修遥控通道，不要先改 allocator 或加大 yaw 增益。** 在 QGC Radio 页面或 PX4 shell 同时观察 `listener input_rc` 与 `listener manual_control_setpoint`。物理 yaw 杆必须让 `values[3]` 跨越约 1000–2000 us，并让 `manual_control_setpoint.yaw` 覆盖接近 -1..1。\n2. **若物理 yaw 杆实际改变 RC1，优先修发射机通道顺序或重新做 Radio Calibration。** 也可调整 `RC_MAP_ROLL/RC_MAP_YAW`，但必须确认真实的物理 roll 通道后成对修改；不能让 roll 和 yaw 都映射到同一个 RC 通道。\n3. **明确滑行模式是否需要协调转弯。** 如果滑行时 yaw 应只由 yaw 杆控制，应在代码中按模式/有效速度关闭协调转弯项，而不是靠提高 `HY_AIRSPD_STALL` 或调小 allocator 力臂来掩盖。\n4. **复测日志补齐自定义 topics。** 加入 `hydro_attitude_setpoint`、`hydro_rates_setpoint` 和 `hydro_motors`，即可直接看到每一层，无需反解。\n5. **最后做硬件台架检查。** 修好输入后，用小油门分别给正/负 yaw，确认两侧电机方向、PWM、转速/电流和推力差都对称，再下水。"
+      },
+      {
+        "id": "questions",
+        "type": "markdown",
+        "body": "## 仍需确认\n\n- 这段日志中 RC1 从约 1493 增至 1549 us 的动作，是否就是你认为的“拨 yaw 杆”？如果是，通道错位已直接确认。\n- 你的滑行控制意图是“roll 杆造成倾斜并自动协调偏航”，还是“滑行时 roll 与 yaw 完全解耦”？当前代码实现的是前者。\n- 修好映射后，正/负 yaw 指令能否在空载台架上产生方向相反且近似对称的 PWM、转速和电流？这一步才能最终排除硬件不对称。"
+      }
+    ]
+  },
+  "snapshot": {
+    "version": 1,
+    "generatedAt": "2026-07-30T15:45:45.823832Z",
+    "status": "ready",
+    "datasets": {
+      "summary": [
+        {
+          "source_log": "log_161_2026-7-30-22-55-46",
+          "duration_s": 6.633058,
+          "nav_state_values": [
+            15
+          ],
+          "armed_fraction": 1.0,
+          "manual_yaw_min": 0.0,
+          "manual_yaw_max": 0.0,
+          "manual_yaw_zero_fraction": 1.0,
+          "manual_roll_min": -0.006098,
+          "manual_roll_max": 0.08,
+          "rc_map_roll": 1,
+          "rc_map_yaw": 4,
+          "rc1_min_us": 1493.0,
+          "rc1_max_us": 1549.0,
+          "rc4_min_us": 1504.0,
+          "rc4_max_us": 1505.0,
+          "rc4_trim_us": 1497.0,
+          "rc4_deadzone_us": 10.0,
+          "rc4_max_offset_us": 8.0,
+          "rc4_inside_deadzone": true,
+          "vehicle_yaw_change_deg": 34.141413,
+          "mocap_yaw_change_deg": 40.752179,
+          "active_mean_yaw_rate_rad_s": 0.114648,
+          "active_positive_yaw_rate_fraction": 0.947368,
+          "turn_mean_manual_roll": 0.056214,
+          "turn_mean_actual_roll_deg": 2.990756,
+          "turn_mean_coord_yaw_rate_approx_rad_s": 0.412351,
+          "turn_mean_inferred_hydro_yaw_rate_rad_s": 0.42325,
+          "coord_vs_inferred_yaw_rate_correlation": 0.948774,
+          "coord_vs_inferred_yaw_rate_mae_rad_s": 0.01861,
+          "turn_mean_hydro_yaw_torque_nm": 0.1524,
+          "turn_mean_motor_yaw_equivalent_nm": 0.156576,
+          "turn_mean_standard_yaw_torque_nm": -0.003201,
+          "allocation_correlation": 0.999574,
+          "allocation_mae_nm": 0.004187,
+          "pwm_chain_correlation": 0.999908,
+          "pwm_slope_us_per_normalized_unit": 997.301785,
+          "hydro_allocate_mode": 1,
+          "hydro_rt0_idx": 2,
+          "hydro_rt1_idx": 1,
+          "hydro_max_thrust_n": 30.0,
+          "hydro_yaw_arm_0_m": 0.1,
+          "hydro_yaw_arm_1_m": -0.1,
+          "speed_used_min_m_s": 1.0,
+          "speed_used_max_m_s": 1.0,
+          "yaw_rate_inference_valid": true,
+          "hydro_yaw_rate_topic_logged": false,
+          "hydro_attitude_setpoint_topic_logged": false,
+          "hydro_motors_topic_logged": false,
+          "manual_yaw_span": 0.0
+        }
+      ],
+      "rc_channels": [
+        {
+          "time_s": 0.688416,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1495.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 0.688416,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1504.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 1.191162,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1493.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 1.191162,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1504.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 1.68636,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1499.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 1.68636,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1504.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 2.187995,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1500.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 2.187995,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1504.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 2.688487,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1507.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 2.688487,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1504.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 3.186315,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1519.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 3.186315,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1505.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 3.689713,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1534.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 3.689713,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1505.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 4.189165,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1539.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 4.189165,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1505.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 4.688106,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1544.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 4.688106,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1505.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 5.187354,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1549.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 5.187354,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1505.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 5.685489,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1549.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 5.685489,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1504.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        },
+        {
+          "time_s": 6.187297,
+          "series": "RC1（PX4映射为roll）",
+          "pwm_us": 1542.0,
+          "mapped_axis": "roll",
+          "channel": 1
+        },
+        {
+          "time_s": 6.187297,
+          "series": "RC4（PX4映射为yaw）",
+          "pwm_us": 1504.0,
+          "mapped_axis": "yaw",
+          "channel": 4
+        }
+      ],
+      "normalized_sticks": [
+        {
+          "time_s": 0.116802,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.116802,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.342059,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.342059,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.431813,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.431813,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.641853,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.641853,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -1.0
+        },
+        {
+          "time_s": 0.776798,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -0.993865
+        },
+        {
+          "time_s": 0.776798,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -0.993865
+        },
+        {
+          "time_s": 0.986799,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -0.539877
+        },
+        {
+          "time_s": 0.986799,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -0.539877
+        },
+        {
+          "time_s": 1.196799,
+          "series": "roll杆量",
+          "normalized": -0.0,
+          "raw_yaw": 0.0,
+          "throttle": -0.167689
+        },
+        {
+          "time_s": 1.196799,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": -0.167689
+        },
+        {
+          "time_s": 1.376844,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 0.491837
+        },
+        {
+          "time_s": 1.376844,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 0.491837
+        },
+        {
+          "time_s": 1.586803,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 0.995918
+        },
+        {
+          "time_s": 1.586803,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 0.995918
+        },
+        {
+          "time_s": 1.796798,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 1.796798,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 1.887245,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 1.887245,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.036799,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.036799,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.381931,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.381931,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.576799,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.576799,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.74181,
+          "series": "roll杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.74181,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.996798,
+          "series": "roll杆量",
+          "normalized": 0.002105,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 2.996798,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.191839,
+          "series": "roll杆量",
+          "normalized": 0.012632,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.191839,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.386926,
+          "series": "roll杆量",
+          "normalized": 0.031579,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.386926,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.596801,
+          "series": "roll杆量",
+          "normalized": 0.04,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.596801,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.776799,
+          "series": "roll杆量",
+          "normalized": 0.044211,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 3.776799,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.00181,
+          "series": "roll杆量",
+          "normalized": 0.052632,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.00181,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.181808,
+          "series": "roll杆量",
+          "normalized": 0.054737,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.181808,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.377002,
+          "series": "roll杆量",
+          "normalized": 0.054737,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.377002,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.586799,
+          "series": "roll杆量",
+          "normalized": 0.058947,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.586799,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.796798,
+          "series": "roll杆量",
+          "normalized": 0.07579,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.796798,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.976798,
+          "series": "roll杆量",
+          "normalized": 0.071579,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 4.976798,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.186798,
+          "series": "roll杆量",
+          "normalized": 0.07579,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.186798,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.396913,
+          "series": "roll杆量",
+          "normalized": 0.07579,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.396913,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.591813,
+          "series": "roll杆量",
+          "normalized": 0.08,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.591813,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.786815,
+          "series": "roll杆量",
+          "normalized": 0.073684,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.786815,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.996864,
+          "series": "roll杆量",
+          "normalized": 0.067369,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 5.996864,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 6.176802,
+          "series": "roll杆量",
+          "normalized": 0.061053,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 6.176802,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 6.387021,
+          "series": "roll杆量",
+          "normalized": 0.033684,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 6.387021,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 1.0
+        },
+        {
+          "time_s": 6.5968,
+          "series": "roll杆量",
+          "normalized": -0.006098,
+          "raw_yaw": 0.0,
+          "throttle": 0.736735
+        },
+        {
+          "time_s": 6.5968,
+          "series": "yaw杆量",
+          "normalized": 0.0,
+          "raw_yaw": 0.0,
+          "throttle": 0.736735
+        }
+      ],
+      "relative_heading": [
+        {
+          "time_s": 0.195305,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 0.0,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.200286,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.024504,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.250082,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.267221,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.295063,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.485613,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.349576,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.742842,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.399295,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.975821,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.449068,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -1.206431,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.498814,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -1.444356,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.548557,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -1.634111,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.598297,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -1.942131,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.648054,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -2.184869,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.697794,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -2.378021,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.747537,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -2.65069,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.797325,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -2.875649,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.852118,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -3.158178,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.896886,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -3.347571,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.946656,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -3.607458,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.99639,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -3.849877,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.051086,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -4.1019,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.10093,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -4.303225,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.145607,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -4.470464,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.200428,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -4.598034,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.250098,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -4.563778,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.299829,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -4.401621,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.344591,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -4.131844,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.399319,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -3.760529,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.449106,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -3.387792,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.49886,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -3.005568,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.548609,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -2.61404,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.59834,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -2.234761,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.648091,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -1.873148,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.69786,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -1.519144,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.747605,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -1.179819,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.797366,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.856911,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.847083,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.564073,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.901825,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": -0.129324,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.946611,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 0.369055,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 1.996324,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 1.030056,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.046121,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 1.677966,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.100837,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 2.334936,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.150591,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 2.87853,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.19537,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 3.343344,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.2501,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 3.874781,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.299863,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 4.311653,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.349616,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 4.698386,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.394379,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 4.969244,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.449121,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 5.284595,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.498859,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 5.564893,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.548615,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 5.845642,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.598366,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 6.189332,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.64811,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 6.586392,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.697893,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 6.992032,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.747623,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 7.383422,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.797375,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 7.762665,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.847147,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 8.143422,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.896866,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 8.527841,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.951621,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 8.971688,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 2.99639,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 9.3555,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.04616,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 9.769504,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.095907,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 10.161153,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.15063,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 10.620171,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.200393,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 10.995583,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.245146,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 11.291093,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.299883,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 11.641873,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.349632,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 11.989879,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.399384,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 12.332746,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.449144,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 12.692912,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.498899,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 13.06254,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.548676,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 13.408644,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.598428,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 13.807207,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.648146,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 14.195814,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.697924,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 14.538481,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.747623,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 14.868441,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.797387,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 15.207268,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.847174,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 15.545165,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.896923,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 15.883093,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 3.946674,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 16.219567,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.001403,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 16.584447,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.051163,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 16.930221,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.095894,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 17.268712,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.145692,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 17.664494,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.20041,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 18.049358,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.250123,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 18.318021,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.295191,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 18.52674,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.349662,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 18.772818,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.399435,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 18.977857,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.449187,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 19.196075,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.49894,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 19.454609,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.548693,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 19.723398,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.598432,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 20.036876,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.648178,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 20.397384,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.69793,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 20.767006,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.747708,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 21.138526,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.797464,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 21.519998,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.847215,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 21.879275,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.896949,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 22.201991,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.946708,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 22.51679,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 4.996451,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 22.847651,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.051184,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 23.226949,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.100953,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 23.586709,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.145713,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 23.934658,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.195507,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 24.30034,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.250229,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 24.684233,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.29996,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 25.041983,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.349733,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 25.387927,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.399456,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 25.71141,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.449191,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 26.036877,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.498937,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 26.33051,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.54868,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 26.619326,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.598483,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 26.963432,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.648236,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 27.3721,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.697977,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 27.825653,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.747798,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 28.296998,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.797474,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 28.73276,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.847228,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 29.126485,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.896982,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 29.493063,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.951713,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 29.892595,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 5.996499,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 30.229918,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.046252,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 30.613926,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.100981,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 31.02856,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.150737,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 31.396518,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.19552,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 31.717487,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.24526,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 32.045813,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.299981,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 32.392256,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.349744,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 32.692756,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.399464,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 32.966994,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.449256,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 33.252831,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.499013,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 33.539022,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.54875,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 33.833743,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 6.598504,
+          "series": "vehicle_attitude",
+          "relative_yaw_deg": 34.141413,
+          "source_frame": "PX4估计姿态"
+        },
+        {
+          "time_s": 0.176981,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.0,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.224311,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.151121,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.276799,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.159335,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.326266,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.331799,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.379457,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.216053,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.425774,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.328441,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.472547,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.280625,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.526981,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.024203,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.580512,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.115415,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.62034,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.818323,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.670778,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.697509,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.726062,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.590546,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.77329,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.441313,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.82256,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.441221,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.877011,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.152282,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.920595,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.072505,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 0.9706,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.12718,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.028699,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.10807,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.083792,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.210705,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.127179,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": -0.001539,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.173608,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.22668,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.22613,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 0.510932,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.271515,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 1.055081,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.32654,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 1.748504,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.377379,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 2.656948,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.425919,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 3.337957,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.47289,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 4.078143,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.526386,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 4.625182,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.576356,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 5.123225,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.628523,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 5.556727,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.682012,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 5.907485,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.722882,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 6.251412,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.773633,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 6.460444,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.821379,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 7.003648,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.877707,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 8.104291,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.924916,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 9.496357,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 1.970753,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.271532,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.029025,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.826614,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.084862,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.463727,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.12644,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.433383,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.174832,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.446912,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.228697,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.69985,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.272781,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.796345,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.326867,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.592469,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.373972,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.392494,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.429297,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.066175,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.471532,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 9.738687,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.527582,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 9.625931,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.577361,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 9.688572,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.620942,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 9.948635,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.674106,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.298864,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.73016,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 10.83274,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.775056,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.308795,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.823045,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.555015,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.87866,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.768202,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.920884,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.924908,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 2.970872,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.992539,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.030341,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.126192,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.085384,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.409568,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.128202,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.726073,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.174225,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.728282,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.225637,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.655989,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.271613,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.478457,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.330174,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.045877,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.372492,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.73118,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.430782,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.569307,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.473196,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.493267,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.528412,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.601342,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.57906,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 11.549841,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.629308,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.091959,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.682474,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 12.962485,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.723812,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 13.627892,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.779445,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 14.432427,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.827676,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 14.865417,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.891505,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 14.968057,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.926073,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 15.309571,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 3.973437,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 15.637754,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.030477,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.020866,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.086365,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.398204,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.129775,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.47965,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.176307,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 17.021496,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.230881,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.888531,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.273277,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.648882,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.336621,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.089195,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.379956,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 15.414691,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.425238,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 15.271291,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.474583,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 14.764871,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.528836,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 15.252877,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.584217,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 15.013964,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.624818,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 14.860576,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.675037,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.044982,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.730262,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 16.411902,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.781457,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 17.401777,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.83188,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 17.948466,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.873963,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 19.083906,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 4.927269,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 18.927893,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.081453,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 19.854894,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.126647,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 19.603931,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.174236,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 21.435755,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.227765,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 21.087466,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.283712,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 22.039426,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.326006,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 21.8306,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.375368,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 22.056274,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.427596,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 22.153031,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.475396,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 22.287322,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.531869,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 22.566905,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.580722,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 22.756559,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.631316,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 23.442633,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.685179,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 24.219245,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.729555,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 25.202972,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.780882,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 27.020214,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.830434,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 28.132764,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.883668,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 28.807064,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.927239,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 30.025674,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 5.975464,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 30.866204,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.032226,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 31.544779,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.075474,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 32.703926,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.132671,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 34.036637,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.181951,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 35.302897,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.230752,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 36.178632,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.275529,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 37.077278,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.330067,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 37.521336,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.377501,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 38.279236,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.428357,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 38.744652,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.484929,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 39.006621,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.527048,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 39.958252,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        },
+        {
+          "time_s": 6.577487,
+          "series": "vehicle_mocap_odometry",
+          "relative_yaw_deg": 40.752179,
+          "source_frame": "动捕姿态（仅比较相对变化）"
+        }
+      ],
+      "yaw_model": [
+        {
+          "time_s": 3.200393,
+          "manual_roll_normalized": 0.013462,
+          "actual_roll_deg": 3.02095,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.1251,
+          "hydro_yaw_torque_nm": 0.026285,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.103268
+        },
+        {
+          "time_s": 3.200393,
+          "manual_roll_normalized": 0.013462,
+          "actual_roll_deg": 3.02095,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.1251,
+          "hydro_yaw_torque_nm": 0.026285,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.096988
+        },
+        {
+          "time_s": 3.245146,
+          "manual_roll_normalized": 0.017809,
+          "actual_roll_deg": 3.027951,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.119118,
+          "hydro_yaw_torque_nm": 0.027944,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.136658
+        },
+        {
+          "time_s": 3.245146,
+          "manual_roll_normalized": 0.017809,
+          "actual_roll_deg": 3.027951,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.119118,
+          "hydro_yaw_torque_nm": 0.027944,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.09964
+        },
+        {
+          "time_s": 3.299883,
+          "manual_roll_normalized": 0.023125,
+          "actual_roll_deg": 3.017459,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.116963,
+          "hydro_yaw_torque_nm": 0.058588,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.177538
+        },
+        {
+          "time_s": 3.299883,
+          "manual_roll_normalized": 0.023125,
+          "actual_roll_deg": 3.017459,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.116963,
+          "hydro_yaw_torque_nm": 0.058588,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.17571
+        },
+        {
+          "time_s": 3.349632,
+          "manual_roll_normalized": 0.027957,
+          "actual_roll_deg": 2.978173,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.123217,
+          "hydro_yaw_torque_nm": 0.064813,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.2147
+        },
+        {
+          "time_s": 3.349632,
+          "manual_roll_normalized": 0.027957,
+          "actual_roll_deg": 2.978173,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.123217,
+          "hydro_yaw_torque_nm": 0.064813,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.192836
+        },
+        {
+          "time_s": 3.399384,
+          "manual_roll_normalized": 0.032079,
+          "actual_roll_deg": 2.952113,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.121339,
+          "hydro_yaw_torque_nm": 0.077811,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.246419
+        },
+        {
+          "time_s": 3.399384,
+          "manual_roll_normalized": 0.032079,
+          "actual_roll_deg": 2.952113,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.121339,
+          "hydro_yaw_torque_nm": 0.077811,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.224862
+        },
+        {
+          "time_s": 3.449144,
+          "manual_roll_normalized": 0.034075,
+          "actual_roll_deg": 2.939689,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128018,
+          "hydro_yaw_torque_nm": 0.08307,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.261807
+        },
+        {
+          "time_s": 3.449144,
+          "manual_roll_normalized": 0.034075,
+          "actual_roll_deg": 2.939689,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128018,
+          "hydro_yaw_torque_nm": 0.08307,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.23968
+        },
+        {
+          "time_s": 3.498899,
+          "manual_roll_normalized": 0.036072,
+          "actual_roll_deg": 2.872742,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.121783,
+          "hydro_yaw_torque_nm": 0.096294,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.277183
+        },
+        {
+          "time_s": 3.498899,
+          "manual_roll_normalized": 0.036072,
+          "actual_roll_deg": 2.872742,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.121783,
+          "hydro_yaw_torque_nm": 0.096294,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.27118
+        },
+        {
+          "time_s": 3.548676,
+          "manual_roll_normalized": 0.038069,
+          "actual_roll_deg": 2.806151,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124096,
+          "hydro_yaw_torque_nm": 0.109682,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.292547
+        },
+        {
+          "time_s": 3.548676,
+          "manual_roll_normalized": 0.038069,
+          "actual_roll_deg": 2.806151,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124096,
+          "hydro_yaw_torque_nm": 0.109682,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.305228
+        },
+        {
+          "time_s": 3.598428,
+          "manual_roll_normalized": 0.040038,
+          "actual_roll_deg": 2.73615,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128906,
+          "hydro_yaw_torque_nm": 0.108872,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.307619
+        },
+        {
+          "time_s": 3.598428,
+          "manual_roll_normalized": 0.040038,
+          "actual_roll_deg": 2.73615,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128906,
+          "hydro_yaw_torque_nm": 0.108872,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.304405
+        },
+        {
+          "time_s": 3.648146,
+          "manual_roll_normalized": 0.041201,
+          "actual_roll_deg": 2.654377,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124207,
+          "hydro_yaw_torque_nm": 0.116445,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.316427
+        },
+        {
+          "time_s": 3.648146,
+          "manual_roll_normalized": 0.041201,
+          "actual_roll_deg": 2.654377,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124207,
+          "hydro_yaw_torque_nm": 0.116445,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.322165
+        },
+        {
+          "time_s": 3.697924,
+          "manual_roll_normalized": 0.042366,
+          "actual_roll_deg": 2.594381,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112851,
+          "hydro_yaw_torque_nm": 0.124343,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.325222
+        },
+        {
+          "time_s": 3.697924,
+          "manual_roll_normalized": 0.042366,
+          "actual_roll_deg": 2.594381,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112851,
+          "hydro_yaw_torque_nm": 0.124343,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.339071
+        },
+        {
+          "time_s": 3.747623,
+          "manual_roll_normalized": 0.043528,
+          "actual_roll_deg": 2.591903,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112457,
+          "hydro_yaw_torque_nm": 0.124235,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.333999
+        },
+        {
+          "time_s": 3.747623,
+          "manual_roll_normalized": 0.043528,
+          "actual_roll_deg": 2.591903,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112457,
+          "hydro_yaw_torque_nm": 0.124235,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.338703
+        },
+        {
+          "time_s": 3.797387,
+          "manual_roll_normalized": 0.044981,
+          "actual_roll_deg": 2.636855,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.117206,
+          "hydro_yaw_torque_nm": 0.124431,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.345078
+        },
+        {
+          "time_s": 3.797387,
+          "manual_roll_normalized": 0.044981,
+          "actual_roll_deg": 2.636855,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.117206,
+          "hydro_yaw_torque_nm": 0.124431,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.34038
+        },
+        {
+          "time_s": 3.847174,
+          "manual_roll_normalized": 0.046844,
+          "actual_roll_deg": 2.672767,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.119903,
+          "hydro_yaw_torque_nm": 0.130888,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.359368
+        },
+        {
+          "time_s": 3.847174,
+          "manual_roll_normalized": 0.046844,
+          "actual_roll_deg": 2.672767,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.119903,
+          "hydro_yaw_torque_nm": 0.130888,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.357196
+        },
+        {
+          "time_s": 3.896923,
+          "manual_roll_normalized": 0.048706,
+          "actual_roll_deg": 2.682088,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.11529,
+          "hydro_yaw_torque_nm": 0.131045,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.373624
+        },
+        {
+          "time_s": 3.896923,
+          "manual_roll_normalized": 0.048706,
+          "actual_roll_deg": 2.682088,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.11529,
+          "hydro_yaw_torque_nm": 0.131045,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.356434
+        },
+        {
+          "time_s": 3.946674,
+          "manual_roll_normalized": 0.050568,
+          "actual_roll_deg": 2.70375,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.116248,
+          "hydro_yaw_torque_nm": 0.13764,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.387881
+        },
+        {
+          "time_s": 3.946674,
+          "manual_roll_normalized": 0.050568,
+          "actual_roll_deg": 2.70375,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.116248,
+          "hydro_yaw_torque_nm": 0.13764,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.373162
+        },
+        {
+          "time_s": 4.001403,
+          "manual_roll_normalized": 0.052616,
+          "actual_roll_deg": 2.735926,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.11576,
+          "hydro_yaw_torque_nm": 0.13772,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.403561
+        },
+        {
+          "time_s": 4.001403,
+          "manual_roll_normalized": 0.052616,
+          "actual_roll_deg": 2.735926,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.11576,
+          "hydro_yaw_torque_nm": 0.13772,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.373239
+        },
+        {
+          "time_s": 4.051163,
+          "manual_roll_normalized": 0.053209,
+          "actual_roll_deg": 2.753845,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.123444,
+          "hydro_yaw_torque_nm": 0.150096,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.40805
+        },
+        {
+          "time_s": 4.051163,
+          "manual_roll_normalized": 0.053209,
+          "actual_roll_deg": 2.753845,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.123444,
+          "hydro_yaw_torque_nm": 0.150096,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.406101
+        },
+        {
+          "time_s": 4.095894,
+          "manual_roll_normalized": 0.053732,
+          "actual_roll_deg": 2.77206,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.137223,
+          "hydro_yaw_torque_nm": 0.155226,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.412005
+        },
+        {
+          "time_s": 4.095894,
+          "manual_roll_normalized": 0.053732,
+          "actual_roll_deg": 2.77206,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.137223,
+          "hydro_yaw_torque_nm": 0.155226,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.422371
+        },
+        {
+          "time_s": 4.145692,
+          "manual_roll_normalized": 0.054315,
+          "actual_roll_deg": 2.834485,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.139426,
+          "hydro_yaw_torque_nm": 0.155021,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.416495
+        },
+        {
+          "time_s": 4.145692,
+          "manual_roll_normalized": 0.054315,
+          "actual_roll_deg": 2.834485,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.139426,
+          "hydro_yaw_torque_nm": 0.155021,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.422409
+        },
+        {
+          "time_s": 4.20041,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.8903,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.107779,
+          "hydro_yaw_torque_nm": 0.157768,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.419887
+        },
+        {
+          "time_s": 4.20041,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.8903,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.107779,
+          "hydro_yaw_torque_nm": 0.157768,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.421364
+        },
+        {
+          "time_s": 4.250123,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.910428,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.091507,
+          "hydro_yaw_torque_nm": 0.159058,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.420049
+        },
+        {
+          "time_s": 4.250123,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.910428,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.091507,
+          "hydro_yaw_torque_nm": 0.159058,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.420522
+        },
+        {
+          "time_s": 4.295191,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.937287,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.081453,
+          "hydro_yaw_torque_nm": 0.159719,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.420233
+        },
+        {
+          "time_s": 4.295191,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.937287,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.081453,
+          "hydro_yaw_torque_nm": 0.159719,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.419661
+        },
+        {
+          "time_s": 4.349662,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.947418,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.084469,
+          "hydro_yaw_torque_nm": 0.15901,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.420391
+        },
+        {
+          "time_s": 4.349662,
+          "manual_roll_normalized": 0.054737,
+          "actual_roll_deg": 2.947418,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.084469,
+          "hydro_yaw_torque_nm": 0.15901,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.418642
+        },
+        {
+          "time_s": 4.399435,
+          "manual_roll_normalized": 0.055187,
+          "actual_roll_deg": 2.919876,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.070158,
+          "hydro_yaw_torque_nm": 0.160355,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.423933
+        },
+        {
+          "time_s": 4.399435,
+          "manual_roll_normalized": 0.055187,
+          "actual_roll_deg": 2.919876,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.070158,
+          "hydro_yaw_torque_nm": 0.160355,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.418427
+        },
+        {
+          "time_s": 4.449187,
+          "manual_roll_normalized": 0.056186,
+          "actual_roll_deg": 2.878822,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.081281,
+          "hydro_yaw_torque_nm": 0.158864,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.43167
+        },
+        {
+          "time_s": 4.449187,
+          "manual_roll_normalized": 0.056186,
+          "actual_roll_deg": 2.878822,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.081281,
+          "hydro_yaw_torque_nm": 0.158864,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.417481
+        },
+        {
+          "time_s": 4.49894,
+          "manual_roll_normalized": 0.057184,
+          "actual_roll_deg": 2.838556,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.098325,
+          "hydro_yaw_torque_nm": 0.163947,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.439373
+        },
+        {
+          "time_s": 4.49894,
+          "manual_roll_normalized": 0.057184,
+          "actual_roll_deg": 2.838556,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.098325,
+          "hydro_yaw_torque_nm": 0.163947,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.434449
+        },
+        {
+          "time_s": 4.548693,
+          "manual_roll_normalized": 0.058183,
+          "actual_roll_deg": 2.828562,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.095966,
+          "hydro_yaw_torque_nm": 0.170861,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.447053
+        },
+        {
+          "time_s": 4.548693,
+          "manual_roll_normalized": 0.058183,
+          "actual_roll_deg": 2.828562,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.095966,
+          "hydro_yaw_torque_nm": 0.170861,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.451143
+        },
+        {
+          "time_s": 4.598432,
+          "manual_roll_normalized": 0.05988,
+          "actual_roll_deg": 2.812267,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.109866,
+          "hydro_yaw_torque_nm": 0.169391,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.460066
+        },
+        {
+          "time_s": 4.598432,
+          "manual_roll_normalized": 0.05988,
+          "actual_roll_deg": 2.812267,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.109866,
+          "hydro_yaw_torque_nm": 0.169391,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.450943
+        },
+        {
+          "time_s": 4.648178,
+          "manual_roll_normalized": 0.06387,
+          "actual_roll_deg": 2.799181,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124281,
+          "hydro_yaw_torque_nm": 0.17847,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.477848
+        },
+        {
+          "time_s": 4.648178,
+          "manual_roll_normalized": 0.06387,
+          "actual_roll_deg": 2.799181,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124281,
+          "hydro_yaw_torque_nm": 0.17847,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.477246
+        },
+        {
+          "time_s": 4.69793,
+          "manual_roll_normalized": 0.06786,
+          "actual_roll_deg": 2.80948,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124889,
+          "hydro_yaw_torque_nm": 0.178514,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.479468
+        },
+        {
+          "time_s": 4.69793,
+          "manual_roll_normalized": 0.06786,
+          "actual_roll_deg": 2.80948,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.124889,
+          "hydro_yaw_torque_nm": 0.178514,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.477507
+        },
+        {
+          "time_s": 4.747708,
+          "manual_roll_normalized": 0.071852,
+          "actual_roll_deg": 2.849814,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128565,
+          "hydro_yaw_torque_nm": 0.180743,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.486191
+        },
+        {
+          "time_s": 4.747708,
+          "manual_roll_normalized": 0.071852,
+          "actual_roll_deg": 2.849814,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128565,
+          "hydro_yaw_torque_nm": 0.180743,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.483998
+        },
+        {
+          "time_s": 4.797464,
+          "manual_roll_normalized": 0.075774,
+          "actual_roll_deg": 2.907805,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.130255,
+          "hydro_yaw_torque_nm": 0.185738,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.495906
+        },
+        {
+          "time_s": 4.797464,
+          "manual_roll_normalized": 0.075774,
+          "actual_roll_deg": 2.907805,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.130255,
+          "hydro_yaw_torque_nm": 0.185738,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.49691
+        },
+        {
+          "time_s": 4.847215,
+          "manual_roll_normalized": 0.07461,
+          "actual_roll_deg": 2.92616,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.117216,
+          "hydro_yaw_torque_nm": 0.188423,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.498928
+        },
+        {
+          "time_s": 4.847215,
+          "manual_roll_normalized": 0.07461,
+          "actual_roll_deg": 2.92616,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.117216,
+          "hydro_yaw_torque_nm": 0.188423,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.500363
+        },
+        {
+          "time_s": 4.896949,
+          "manual_roll_normalized": 0.073447,
+          "actual_roll_deg": 2.887575,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.111171,
+          "hydro_yaw_torque_nm": 0.186574,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.492342
+        },
+        {
+          "time_s": 4.896949,
+          "manual_roll_normalized": 0.073447,
+          "actual_roll_deg": 2.887575,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.111171,
+          "hydro_yaw_torque_nm": 0.186574,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.494229
+        },
+        {
+          "time_s": 4.946708,
+          "manual_roll_normalized": 0.072283,
+          "actual_roll_deg": 2.885286,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.111483,
+          "hydro_yaw_torque_nm": 0.185768,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.491977
+        },
+        {
+          "time_s": 4.946708,
+          "manual_roll_normalized": 0.072283,
+          "actual_roll_deg": 2.885286,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.111483,
+          "hydro_yaw_torque_nm": 0.185768,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.492291
+        },
+        {
+          "time_s": 4.996451,
+          "manual_roll_normalized": 0.071973,
+          "actual_roll_deg": 2.922597,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.121391,
+          "hydro_yaw_torque_nm": 0.187476,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.498345
+        },
+        {
+          "time_s": 4.996451,
+          "manual_roll_normalized": 0.071973,
+          "actual_roll_deg": 2.922597,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.121391,
+          "hydro_yaw_torque_nm": 0.187476,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.499038
+        },
+        {
+          "time_s": 5.051184,
+          "manual_roll_normalized": 0.07307,
+          "actual_roll_deg": 2.97538,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.119544,
+          "hydro_yaw_torque_nm": 0.191399,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.507334
+        },
+        {
+          "time_s": 5.051184,
+          "manual_roll_normalized": 0.07307,
+          "actual_roll_deg": 2.97538,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.119544,
+          "hydro_yaw_torque_nm": 0.191399,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.508383
+        },
+        {
+          "time_s": 5.100953,
+          "manual_roll_normalized": 0.074068,
+          "actual_roll_deg": 3.013175,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.131608,
+          "hydro_yaw_torque_nm": 0.192835,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.513755
+        },
+        {
+          "time_s": 5.100953,
+          "manual_roll_normalized": 0.074068,
+          "actual_roll_deg": 3.013175,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.131608,
+          "hydro_yaw_torque_nm": 0.192835,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.51499
+        },
+        {
+          "time_s": 5.145713,
+          "manual_roll_normalized": 0.074966,
+          "actual_roll_deg": 3.036412,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.134747,
+          "hydro_yaw_torque_nm": 0.193783,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.517693
+        },
+        {
+          "time_s": 5.145713,
+          "manual_roll_normalized": 0.074966,
+          "actual_roll_deg": 3.036412,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.134747,
+          "hydro_yaw_torque_nm": 0.193783,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.518145
+        },
+        {
+          "time_s": 5.195507,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.088178,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.12679,
+          "hydro_yaw_torque_nm": 0.197486,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.526541
+        },
+        {
+          "time_s": 5.195507,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.088178,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.12679,
+          "hydro_yaw_torque_nm": 0.197486,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.525413
+        },
+        {
+          "time_s": 5.250229,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.161591,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.127629,
+          "hydro_yaw_torque_nm": 0.202515,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.53915
+        },
+        {
+          "time_s": 5.250229,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.161591,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.127629,
+          "hydro_yaw_torque_nm": 0.202515,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.538195
+        },
+        {
+          "time_s": 5.29996,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.233529,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.127225,
+          "hydro_yaw_torque_nm": 0.207649,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.551528
+        },
+        {
+          "time_s": 5.29996,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.233529,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.127225,
+          "hydro_yaw_torque_nm": 0.207649,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.550929
+        },
+        {
+          "time_s": 5.349733,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.234103,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.122798,
+          "hydro_yaw_torque_nm": 0.208334,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.551758
+        },
+        {
+          "time_s": 5.349733,
+          "manual_roll_normalized": 0.07579,
+          "actual_roll_deg": 3.234103,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.122798,
+          "hydro_yaw_torque_nm": 0.208334,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.551535
+        },
+        {
+          "time_s": 5.399456,
+          "manual_roll_normalized": 0.075844,
+          "actual_roll_deg": 3.220445,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112219,
+          "hydro_yaw_torque_nm": 0.208515,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.549571
+        },
+        {
+          "time_s": 5.399456,
+          "manual_roll_normalized": 0.075844,
+          "actual_roll_deg": 3.220445,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112219,
+          "hydro_yaw_torque_nm": 0.208515,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.549342
+        },
+        {
+          "time_s": 5.449191,
+          "manual_roll_normalized": 0.076919,
+          "actual_roll_deg": 3.168593,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.108459,
+          "hydro_yaw_torque_nm": 0.206668,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.540738
+        },
+        {
+          "time_s": 5.449191,
+          "manual_roll_normalized": 0.076919,
+          "actual_roll_deg": 3.168593,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.108459,
+          "hydro_yaw_torque_nm": 0.206668,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.543785
+        },
+        {
+          "time_s": 5.498937,
+          "manual_roll_normalized": 0.077994,
+          "actual_roll_deg": 3.122108,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.094305,
+          "hydro_yaw_torque_nm": 0.203977,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.532805
+        },
+        {
+          "time_s": 5.498937,
+          "manual_roll_normalized": 0.077994,
+          "actual_roll_deg": 3.122108,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.094305,
+          "hydro_yaw_torque_nm": 0.203977,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.533519
+        },
+        {
+          "time_s": 5.54868,
+          "manual_roll_normalized": 0.079068,
+          "actual_roll_deg": 3.130497,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.106014,
+          "hydro_yaw_torque_nm": 0.203172,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.534279
+        },
+        {
+          "time_s": 5.54868,
+          "manual_roll_normalized": 0.079068,
+          "actual_roll_deg": 3.130497,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.106014,
+          "hydro_yaw_torque_nm": 0.203172,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.534434
+        },
+        {
+          "time_s": 5.598483,
+          "manual_roll_normalized": 0.079784,
+          "actual_roll_deg": 3.153493,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.126797,
+          "hydro_yaw_torque_nm": 0.202461,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.538179
+        },
+        {
+          "time_s": 5.598483,
+          "manual_roll_normalized": 0.079784,
+          "actual_roll_deg": 3.153493,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.126797,
+          "hydro_yaw_torque_nm": 0.202461,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.537851
+        },
+        {
+          "time_s": 5.648236,
+          "manual_roll_normalized": 0.078173,
+          "actual_roll_deg": 3.152617,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.147248,
+          "hydro_yaw_torque_nm": 0.200461,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.537934
+        },
+        {
+          "time_s": 5.648236,
+          "manual_roll_normalized": 0.078173,
+          "actual_roll_deg": 3.152617,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.147248,
+          "hydro_yaw_torque_nm": 0.200461,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.537965
+        },
+        {
+          "time_s": 5.697977,
+          "manual_roll_normalized": 0.076562,
+          "actual_roll_deg": 3.133746,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.166596,
+          "hydro_yaw_torque_nm": 0.19768,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.534612
+        },
+        {
+          "time_s": 5.697977,
+          "manual_roll_normalized": 0.076562,
+          "actual_roll_deg": 3.133746,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.166596,
+          "hydro_yaw_torque_nm": 0.19768,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.535848
+        },
+        {
+          "time_s": 5.747798,
+          "manual_roll_normalized": 0.074948,
+          "actual_roll_deg": 3.120679,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.160089,
+          "hydro_yaw_torque_nm": 0.197128,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.532263
+        },
+        {
+          "time_s": 5.747798,
+          "manual_roll_normalized": 0.074948,
+          "actual_roll_deg": 3.120679,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.160089,
+          "hydro_yaw_torque_nm": 0.197128,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.532842
+        },
+        {
+          "time_s": 5.797474,
+          "manual_roll_normalized": 0.073364,
+          "actual_roll_deg": 3.108019,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.143311,
+          "hydro_yaw_torque_nm": 0.197877,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.530001
+        },
+        {
+          "time_s": 5.797474,
+          "manual_roll_normalized": 0.073364,
+          "actual_roll_deg": 3.108019,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.143311,
+          "hydro_yaw_torque_nm": 0.197877,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.530519
+        },
+        {
+          "time_s": 5.847228,
+          "manual_roll_normalized": 0.071868,
+          "actual_roll_deg": 3.122176,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.130051,
+          "hydro_yaw_torque_nm": 0.200378,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.53231
+        },
+        {
+          "time_s": 5.847228,
+          "manual_roll_normalized": 0.071868,
+          "actual_roll_deg": 3.122176,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.130051,
+          "hydro_yaw_torque_nm": 0.200378,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.533459
+        },
+        {
+          "time_s": 5.896982,
+          "manual_roll_normalized": 0.070372,
+          "actual_roll_deg": 3.156366,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.126435,
+          "hydro_yaw_torque_nm": 0.201301,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.538064
+        },
+        {
+          "time_s": 5.896982,
+          "manual_roll_normalized": 0.070372,
+          "actual_roll_deg": 3.156366,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.126435,
+          "hydro_yaw_torque_nm": 0.201301,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.534861
+        },
+        {
+          "time_s": 5.951713,
+          "manual_roll_normalized": 0.068726,
+          "actual_roll_deg": 3.181138,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.13088,
+          "hydro_yaw_torque_nm": 0.194365,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.527226
+        },
+        {
+          "time_s": 5.951713,
+          "manual_roll_normalized": 0.068726,
+          "actual_roll_deg": 3.181138,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.13088,
+          "hydro_yaw_torque_nm": 0.194365,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.518633
+        },
+        {
+          "time_s": 5.996499,
+          "manual_roll_normalized": 0.067379,
+          "actual_roll_deg": 3.193206,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.133602,
+          "hydro_yaw_torque_nm": 0.18778,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.516918
+        },
+        {
+          "time_s": 5.996499,
+          "manual_roll_normalized": 0.067379,
+          "actual_roll_deg": 3.193206,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.133602,
+          "hydro_yaw_torque_nm": 0.18778,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.50285
+        },
+        {
+          "time_s": 6.046252,
+          "manual_roll_normalized": 0.065635,
+          "actual_roll_deg": 3.20692,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.132817,
+          "hydro_yaw_torque_nm": 0.187682,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.503508
+        },
+        {
+          "time_s": 6.046252,
+          "manual_roll_normalized": 0.065635,
+          "actual_roll_deg": 3.20692,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.132817,
+          "hydro_yaw_torque_nm": 0.187682,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.50241
+        },
+        {
+          "time_s": 6.100981,
+          "manual_roll_normalized": 0.063714,
+          "actual_roll_deg": 3.269034,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128636,
+          "hydro_yaw_torque_nm": 0.188023,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.488691
+        },
+        {
+          "time_s": 6.100981,
+          "manual_roll_normalized": 0.063714,
+          "actual_roll_deg": 3.269034,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.128636,
+          "hydro_yaw_torque_nm": 0.188023,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.502216
+        },
+        {
+          "time_s": 6.150737,
+          "manual_roll_normalized": 0.061968,
+          "actual_roll_deg": 3.342079,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.127104,
+          "hydro_yaw_torque_nm": 0.188066,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.475213
+        },
+        {
+          "time_s": 6.150737,
+          "manual_roll_normalized": 0.061968,
+          "actual_roll_deg": 3.342079,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.127104,
+          "hydro_yaw_torque_nm": 0.188066,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.501942
+        },
+        {
+          "time_s": 6.19552,
+          "manual_roll_normalized": 0.058616,
+          "actual_roll_deg": 3.337059,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.123778,
+          "hydro_yaw_torque_nm": 0.17551,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.449471
+        },
+        {
+          "time_s": 6.19552,
+          "manual_roll_normalized": 0.058616,
+          "actual_roll_deg": 3.337059,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.123778,
+          "hydro_yaw_torque_nm": 0.17551,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.469719
+        },
+        {
+          "time_s": 6.24526,
+          "manual_roll_normalized": 0.05214,
+          "actual_roll_deg": 3.299399,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112808,
+          "hydro_yaw_torque_nm": 0.177681,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.399797
+        },
+        {
+          "time_s": 6.24526,
+          "manual_roll_normalized": 0.05214,
+          "actual_roll_deg": 3.299399,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.112808,
+          "hydro_yaw_torque_nm": 0.177681,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.472405
+        },
+        {
+          "time_s": 6.299981,
+          "manual_roll_normalized": 0.045016,
+          "actual_roll_deg": 3.273188,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.109825,
+          "hydro_yaw_torque_nm": 0.170372,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.345178
+        },
+        {
+          "time_s": 6.299981,
+          "manual_roll_normalized": 0.045016,
+          "actual_roll_deg": 3.273188,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.109825,
+          "hydro_yaw_torque_nm": 0.170372,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.453387
+        },
+        {
+          "time_s": 6.349744,
+          "manual_roll_normalized": 0.038537,
+          "actual_roll_deg": 3.250941,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.104377,
+          "hydro_yaw_torque_nm": 0.157816,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.295525
+        },
+        {
+          "time_s": 6.349744,
+          "manual_roll_normalized": 0.038537,
+          "actual_roll_deg": 3.250941,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.104377,
+          "hydro_yaw_torque_nm": 0.157816,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.420635
+        },
+        {
+          "time_s": 6.399464,
+          "manual_roll_normalized": 0.031325,
+          "actual_roll_deg": 3.199226,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.098819,
+          "hydro_yaw_torque_nm": 0.134405,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.240253
+        },
+        {
+          "time_s": 6.399464,
+          "manual_roll_normalized": 0.031325,
+          "actual_roll_deg": 3.199226,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.098819,
+          "hydro_yaw_torque_nm": 0.134405,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.360718
+        },
+        {
+          "time_s": 6.449256,
+          "manual_roll_normalized": 0.021882,
+          "actual_roll_deg": 3.160945,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.099787,
+          "hydro_yaw_torque_nm": 0.099763,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.167855
+        },
+        {
+          "time_s": 6.449256,
+          "manual_roll_normalized": 0.021882,
+          "actual_roll_deg": 3.160945,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.099787,
+          "hydro_yaw_torque_nm": 0.099763,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.274355
+        },
+        {
+          "time_s": 6.499013,
+          "manual_roll_normalized": 0.012446,
+          "actual_roll_deg": 3.134307,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.103715,
+          "hydro_yaw_torque_nm": 0.085932,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.095487
+        },
+        {
+          "time_s": 6.499013,
+          "manual_roll_normalized": 0.012446,
+          "actual_roll_deg": 3.134307,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.103715,
+          "hydro_yaw_torque_nm": 0.085932,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.240759
+        },
+        {
+          "time_s": 6.54875,
+          "manual_roll_normalized": 0.003014,
+          "actual_roll_deg": 3.138469,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.103876,
+          "hydro_yaw_torque_nm": 0.074798,
+          "series": "协调转弯主项估计",
+          "yaw_rate_rad_s": 0.023128
+        },
+        {
+          "time_s": 6.54875,
+          "manual_roll_normalized": 0.003014,
+          "actual_roll_deg": 3.138469,
+          "speed_used_m_s": 1.0,
+          "actual_yaw_rate_rad_s": 0.103876,
+          "hydro_yaw_torque_nm": 0.074798,
+          "series": "由hydro力矩反解的yaw-rate目标",
+          "yaw_rate_rad_s": 0.212964
+        }
+      ],
+      "allocation": [
+        {
+          "time_s": 0.899316,
+          "hydro_yaw_cmd_nm": 0.001632,
+          "motor_diff_equiv_nm": 0.0,
+          "standard_yaw_cmd_nm": 0.006807,
+          "motor0_normalized": 0.093047,
+          "motor1_normalized": 0.093047,
+          "motor_diff_normalized": 0.0,
+          "pwm_motor1_us": 992.984125,
+          "pwm_motor2_us": 992.984125,
+          "pwm_diff_us": 0.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 0.998782,
+          "hydro_yaw_cmd_nm": 0.002185,
+          "motor_diff_equiv_nm": 0.0,
+          "standard_yaw_cmd_nm": 0.007484,
+          "motor0_normalized": 0.230061,
+          "motor1_normalized": 0.230061,
+          "motor_diff_normalized": 0.0,
+          "pwm_motor1_us": 1129.9697,
+          "pwm_motor2_us": 1129.9697,
+          "pwm_diff_us": 0.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.100827,
+          "hydro_yaw_cmd_nm": 0.000165,
+          "motor_diff_equiv_nm": 0.0,
+          "standard_yaw_cmd_nm": 0.005233,
+          "motor0_normalized": 0.344581,
+          "motor1_normalized": 0.344581,
+          "motor_diff_normalized": 0.0,
+          "pwm_motor1_us": 1244.980841,
+          "pwm_motor2_us": 1244.980841,
+          "pwm_diff_us": 0.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.200318,
+          "hydro_yaw_cmd_nm": 0.000633,
+          "motor_diff_equiv_nm": 0.0,
+          "standard_yaw_cmd_nm": -0.000316,
+          "motor0_normalized": 0.416155,
+          "motor1_normalized": 0.416155,
+          "motor_diff_normalized": 0.0,
+          "pwm_motor1_us": 1315.987155,
+          "pwm_motor2_us": 1315.987155,
+          "pwm_diff_us": 0.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.299725,
+          "hydro_yaw_cmd_nm": -0.013309,
+          "motor_diff_equiv_nm": 0.003929,
+          "standard_yaw_cmd_nm": -0.008961,
+          "motor0_normalized": 0.514136,
+          "motor1_normalized": 0.512826,
+          "motor_diff_normalized": 0.00131,
+          "pwm_motor1_us": 1413.98324,
+          "pwm_motor2_us": 1412.983411,
+          "pwm_diff_us": 0.999829,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.401726,
+          "hydro_yaw_cmd_nm": -0.015804,
+          "motor_diff_equiv_nm": -0.000875,
+          "standard_yaw_cmd_nm": -0.012142,
+          "motor0_normalized": 0.513574,
+          "motor1_normalized": 0.513865,
+          "motor_diff_normalized": -0.000292,
+          "pwm_motor1_us": 1414.0,
+          "pwm_motor2_us": 1413.999833,
+          "pwm_diff_us": 0.000167,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.498751,
+          "hydro_yaw_cmd_nm": -0.016535,
+          "motor_diff_equiv_nm": -0.003987,
+          "standard_yaw_cmd_nm": -0.013438,
+          "motor0_normalized": 0.513742,
+          "motor1_normalized": 0.515072,
+          "motor_diff_normalized": -0.001329,
+          "pwm_motor1_us": 1414.0,
+          "pwm_motor2_us": 1414.999814,
+          "pwm_diff_us": -0.999814,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.600727,
+          "hydro_yaw_cmd_nm": -0.01563,
+          "motor_diff_equiv_nm": -0.002927,
+          "standard_yaw_cmd_nm": -0.012866,
+          "motor0_normalized": 0.516234,
+          "motor1_normalized": 0.517209,
+          "motor_diff_normalized": -0.000976,
+          "pwm_motor1_us": 1415.999549,
+          "pwm_motor2_us": 1416.999549,
+          "pwm_diff_us": -1.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.697751,
+          "hydro_yaw_cmd_nm": -0.014587,
+          "motor_diff_equiv_nm": -0.002058,
+          "standard_yaw_cmd_nm": -0.011793,
+          "motor0_normalized": 0.520537,
+          "motor1_normalized": 0.521223,
+          "motor_diff_normalized": -0.000686,
+          "pwm_motor1_us": 1420.999021,
+          "pwm_motor2_us": 1420.999217,
+          "pwm_diff_us": -0.000196,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.799743,
+          "hydro_yaw_cmd_nm": -0.0111,
+          "motor_diff_equiv_nm": 0.000792,
+          "standard_yaw_cmd_nm": -0.008635,
+          "motor0_normalized": 0.526407,
+          "motor1_normalized": 0.526143,
+          "motor_diff_normalized": 0.000264,
+          "pwm_motor1_us": 1425.999167,
+          "pwm_motor2_us": 1425.999167,
+          "pwm_diff_us": 0.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.901718,
+          "hydro_yaw_cmd_nm": -0.015702,
+          "motor_diff_equiv_nm": -0.004691,
+          "standard_yaw_cmd_nm": -0.014324,
+          "motor0_normalized": 0.529304,
+          "motor1_normalized": 0.530867,
+          "motor_diff_normalized": -0.001564,
+          "pwm_motor1_us": 1428.999353,
+          "pwm_motor2_us": 1430.998921,
+          "pwm_diff_us": -1.999569,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 1.998738,
+          "hydro_yaw_cmd_nm": -0.022391,
+          "motor_diff_equiv_nm": -0.012078,
+          "standard_yaw_cmd_nm": -0.021494,
+          "motor0_normalized": 0.496452,
+          "motor1_normalized": 0.500478,
+          "motor_diff_normalized": -0.004026,
+          "pwm_motor1_us": 1396.006463,
+          "pwm_motor2_us": 1400.006071,
+          "pwm_diff_us": -3.999608,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.100733,
+          "hydro_yaw_cmd_nm": -0.019625,
+          "motor_diff_equiv_nm": -0.007577,
+          "standard_yaw_cmd_nm": -0.018416,
+          "motor0_normalized": 0.495661,
+          "motor1_normalized": 0.498186,
+          "motor_diff_normalized": -0.002526,
+          "pwm_motor1_us": 1396.0,
+          "pwm_motor2_us": 1398.000333,
+          "pwm_diff_us": -2.000333,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.197756,
+          "hydro_yaw_cmd_nm": -0.017969,
+          "motor_diff_equiv_nm": -0.004157,
+          "standard_yaw_cmd_nm": -0.016452,
+          "motor0_normalized": 0.473762,
+          "motor1_normalized": 0.475148,
+          "motor_diff_normalized": -0.001386,
+          "pwm_motor1_us": 1374.003855,
+          "pwm_motor2_us": 1375.00403,
+          "pwm_diff_us": -1.000175,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.299762,
+          "hydro_yaw_cmd_nm": -0.014979,
+          "motor_diff_equiv_nm": 0.001483,
+          "standard_yaw_cmd_nm": -0.013131,
+          "motor0_normalized": 0.41924,
+          "motor1_normalized": 0.418745,
+          "motor_diff_normalized": 0.000494,
+          "pwm_motor1_us": 1319.009166,
+          "pwm_motor2_us": 1319.009333,
+          "pwm_diff_us": -0.000167,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.39928,
+          "hydro_yaw_cmd_nm": -0.011016,
+          "motor_diff_equiv_nm": 0.007182,
+          "standard_yaw_cmd_nm": -0.008822,
+          "motor0_normalized": 0.387256,
+          "motor1_normalized": 0.384862,
+          "motor_diff_normalized": 0.002394,
+          "pwm_motor1_us": 1287.634818,
+          "pwm_motor2_us": 1285.634818,
+          "pwm_diff_us": 2.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.498755,
+          "hydro_yaw_cmd_nm": -0.011169,
+          "motor_diff_equiv_nm": 0.005833,
+          "standard_yaw_cmd_nm": -0.008761,
+          "motor0_normalized": 0.413132,
+          "motor1_normalized": 0.411188,
+          "motor_diff_normalized": 0.001944,
+          "pwm_motor1_us": 1312.995666,
+          "pwm_motor2_us": 1310.995666,
+          "pwm_diff_us": 2.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.600749,
+          "hydro_yaw_cmd_nm": -0.012652,
+          "motor_diff_equiv_nm": 0.000167,
+          "standard_yaw_cmd_nm": -0.010548,
+          "motor0_normalized": 0.518493,
+          "motor1_normalized": 0.518438,
+          "motor_diff_normalized": 5.6e-05,
+          "pwm_motor1_us": 1417.982499,
+          "pwm_motor2_us": 1417.982166,
+          "pwm_diff_us": 0.000333,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.697783,
+          "hydro_yaw_cmd_nm": -0.014384,
+          "motor_diff_equiv_nm": -0.003781,
+          "standard_yaw_cmd_nm": -0.012557,
+          "motor0_normalized": 0.529012,
+          "motor1_normalized": 0.530272,
+          "motor_diff_normalized": -0.00126,
+          "pwm_motor1_us": 1428.997846,
+          "pwm_motor2_us": 1429.99765,
+          "pwm_diff_us": -0.999804,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.799775,
+          "hydro_yaw_cmd_nm": -0.012932,
+          "motor_diff_equiv_nm": -0.003747,
+          "standard_yaw_cmd_nm": -0.011813,
+          "motor0_normalized": 0.527011,
+          "motor1_normalized": 0.52826,
+          "motor_diff_normalized": -0.001249,
+          "pwm_motor1_us": 1427.000353,
+          "pwm_motor2_us": 1428.000353,
+          "pwm_diff_us": -1.0,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.899265,
+          "hydro_yaw_cmd_nm": -0.013173,
+          "motor_diff_equiv_nm": -0.003907,
+          "standard_yaw_cmd_nm": -0.011985,
+          "motor0_normalized": 0.527225,
+          "motor1_normalized": 0.528527,
+          "motor_diff_normalized": -0.001302,
+          "pwm_motor1_us": 1427.0,
+          "pwm_motor2_us": 1428.999829,
+          "pwm_diff_us": -1.999829,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 2.998777,
+          "hydro_yaw_cmd_nm": -0.008092,
+          "motor_diff_equiv_nm": -0.00021,
+          "standard_yaw_cmd_nm": -0.012759,
+          "motor0_normalized": 0.530345,
+          "motor1_normalized": 0.530415,
+          "motor_diff_normalized": -7e-05,
+          "pwm_motor1_us": 1429.999427,
+          "pwm_motor2_us": 1429.999809,
+          "pwm_diff_us": -0.000382,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 3.098291,
+          "hydro_yaw_cmd_nm": 0.011831,
+          "motor_diff_equiv_nm": 0.021674,
+          "standard_yaw_cmd_nm": -0.011605,
+          "motor0_normalized": 0.457695,
+          "motor1_normalized": 0.45047,
+          "motor_diff_normalized": 0.007225,
+          "pwm_motor1_us": 1358.0123,
+          "pwm_motor2_us": 1350.013667,
+          "pwm_diff_us": 7.998633,
+          "turn_interval": "此前"
+        },
+        {
+          "time_s": 3.200283,
+          "hydro_yaw_cmd_nm": 0.026272,
+          "motor_diff_equiv_nm": 0.040084,
+          "standard_yaw_cmd_nm": -0.009078,
+          "motor0_normalized": 0.364051,
+          "motor1_normalized": 0.35069,
+          "motor_diff_normalized": 0.013361,
+          "pwm_motor1_us": 1264.017511,
+          "pwm_motor2_us": 1251.018442,
+          "pwm_diff_us": 12.999069,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 3.299777,
+          "hydro_yaw_cmd_nm": 0.058591,
+          "motor_diff_equiv_nm": 0.07211,
+          "standard_yaw_cmd_nm": -0.007119,
+          "motor0_normalized": 0.333083,
+          "motor1_normalized": 0.309046,
+          "motor_diff_normalized": 0.024037,
+          "pwm_motor1_us": 1233.00592,
+          "pwm_motor2_us": 1209.008021,
+          "pwm_diff_us": 23.997899,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 3.399281,
+          "hydro_yaw_cmd_nm": 0.077546,
+          "motor_diff_equiv_nm": 0.088523,
+          "standard_yaw_cmd_nm": -0.006541,
+          "motor0_normalized": 0.364315,
+          "motor1_normalized": 0.334807,
+          "motor_diff_normalized": 0.029508,
+          "pwm_motor1_us": 1263.994704,
+          "pwm_motor2_us": 1234.995558,
+          "pwm_diff_us": 28.999146,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 3.501275,
+          "hydro_yaw_cmd_nm": 0.096377,
+          "motor_diff_equiv_nm": 0.104407,
+          "standard_yaw_cmd_nm": -0.006019,
+          "motor0_normalized": 0.441631,
+          "motor1_normalized": 0.406829,
+          "motor_diff_normalized": 0.034802,
+          "pwm_motor1_us": 1341.986235,
+          "pwm_motor2_us": 1306.987293,
+          "pwm_diff_us": 34.998941,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 3.598316,
+          "hydro_yaw_cmd_nm": 0.108869,
+          "motor_diff_equiv_nm": 0.114192,
+          "standard_yaw_cmd_nm": -0.006219,
+          "motor0_normalized": 0.549138,
+          "motor1_normalized": 0.511074,
+          "motor_diff_normalized": 0.038064,
+          "pwm_motor1_us": 1448.97905,
+          "pwm_motor2_us": 1410.979638,
+          "pwm_diff_us": 37.999413,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 3.700295,
+          "hydro_yaw_cmd_nm": 0.124404,
+          "motor_diff_equiv_nm": 0.128406,
+          "standard_yaw_cmd_nm": -0.003788,
+          "motor0_normalized": 0.548155,
+          "motor1_normalized": 0.505353,
+          "motor_diff_normalized": 0.042802,
+          "pwm_motor1_us": 1448.000226,
+          "pwm_motor2_us": 1405.001353,
+          "pwm_diff_us": 42.998872,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 3.797287,
+          "hydro_yaw_cmd_nm": 0.124429,
+          "motor_diff_equiv_nm": 0.128513,
+          "standard_yaw_cmd_nm": -0.004032,
+          "motor0_normalized": 0.547101,
+          "motor1_normalized": 0.504263,
+          "motor_diff_normalized": 0.042838,
+          "pwm_motor1_us": 1447.000175,
+          "pwm_motor2_us": 1404.000175,
+          "pwm_diff_us": 43.0,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 3.899298,
+          "hydro_yaw_cmd_nm": 0.131158,
+          "motor_diff_equiv_nm": 0.13465,
+          "standard_yaw_cmd_nm": -0.00351,
+          "motor0_normalized": 0.548743,
+          "motor1_normalized": 0.50386,
+          "motor_diff_normalized": 0.044883,
+          "pwm_motor1_us": 1448.999569,
+          "pwm_motor2_us": 1404.0,
+          "pwm_diff_us": 44.999569,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.001291,
+          "hydro_yaw_cmd_nm": 0.137717,
+          "motor_diff_equiv_nm": 0.140646,
+          "standard_yaw_cmd_nm": -0.003177,
+          "motor0_normalized": 0.552621,
+          "motor1_normalized": 0.505739,
+          "motor_diff_normalized": 0.046882,
+          "pwm_motor1_us": 1452.999137,
+          "pwm_motor2_us": 1405.999569,
+          "pwm_diff_us": 46.999569,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.098314,
+          "hydro_yaw_cmd_nm": 0.155053,
+          "motor_diff_equiv_nm": 0.157734,
+          "standard_yaw_cmd_nm": -0.004455,
+          "motor0_normalized": 0.516225,
+          "motor1_normalized": 0.463647,
+          "motor_diff_normalized": 0.052578,
+          "pwm_motor1_us": 1416.006483,
+          "pwm_motor2_us": 1364.007359,
+          "pwm_diff_us": 51.999124,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.200308,
+          "hydro_yaw_cmd_nm": 0.157777,
+          "motor_diff_equiv_nm": 0.161929,
+          "standard_yaw_cmd_nm": -0.001481,
+          "motor0_normalized": 0.447982,
+          "motor1_normalized": 0.394006,
+          "motor_diff_normalized": 0.053976,
+          "pwm_motor1_us": 1348.011334,
+          "pwm_motor2_us": 1294.011667,
+          "pwm_diff_us": 53.999667,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.297327,
+          "hydro_yaw_cmd_nm": 0.159764,
+          "motor_diff_equiv_nm": 0.164667,
+          "standard_yaw_cmd_nm": 0.000955,
+          "motor0_normalized": 0.402129,
+          "motor1_normalized": 0.34724,
+          "motor_diff_normalized": 0.054889,
+          "pwm_motor1_us": 1302.009008,
+          "pwm_motor2_us": 1247.009204,
+          "pwm_diff_us": 54.999804,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.399328,
+          "hydro_yaw_cmd_nm": 0.16037,
+          "motor_diff_equiv_nm": 0.163969,
+          "standard_yaw_cmd_nm": 0.001887,
+          "motor0_normalized": 0.438446,
+          "motor1_normalized": 0.38379,
+          "motor_diff_normalized": 0.054656,
+          "pwm_motor1_us": 1337.993294,
+          "pwm_motor2_us": 1283.993108,
+          "pwm_diff_us": 54.000186,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.498824,
+          "hydro_yaw_cmd_nm": 0.163944,
+          "motor_diff_equiv_nm": 0.166525,
+          "standard_yaw_cmd_nm": -0.00074,
+          "motor0_normalized": 0.480075,
+          "motor1_normalized": 0.424567,
+          "motor_diff_normalized": 0.055508,
+          "pwm_motor1_us": 1379.989447,
+          "pwm_motor2_us": 1324.989699,
+          "pwm_diff_us": 54.999749,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.59833,
+          "hydro_yaw_cmd_nm": 0.169403,
+          "motor_diff_equiv_nm": 0.17188,
+          "standard_yaw_cmd_nm": -0.001933,
+          "motor0_normalized": 0.55968,
+          "motor1_normalized": 0.502387,
+          "motor_diff_normalized": 0.057293,
+          "pwm_motor1_us": 1459.986331,
+          "pwm_motor2_us": 1401.986844,
+          "pwm_diff_us": 57.999487,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.700325,
+          "hydro_yaw_cmd_nm": 0.179174,
+          "motor_diff_equiv_nm": 0.180733,
+          "standard_yaw_cmd_nm": -0.003194,
+          "motor0_normalized": 0.558806,
+          "motor1_normalized": 0.498562,
+          "motor_diff_normalized": 0.060244,
+          "pwm_motor1_us": 1459.000216,
+          "pwm_motor2_us": 1399.000647,
+          "pwm_diff_us": 59.999569,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.799849,
+          "hydro_yaw_cmd_nm": 0.185749,
+          "motor_diff_equiv_nm": 0.185928,
+          "standard_yaw_cmd_nm": -0.003303,
+          "motor0_normalized": 0.558476,
+          "motor1_normalized": 0.4965,
+          "motor_diff_normalized": 0.061976,
+          "pwm_motor1_us": 1458.000181,
+          "pwm_motor2_us": 1397.000362,
+          "pwm_diff_us": 60.999819,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.899349,
+          "hydro_yaw_cmd_nm": 0.18641,
+          "motor_diff_equiv_nm": 0.187108,
+          "standard_yaw_cmd_nm": -0.00141,
+          "motor0_normalized": 0.559222,
+          "motor1_normalized": 0.496853,
+          "motor_diff_normalized": 0.062369,
+          "pwm_motor1_us": 1458.999809,
+          "pwm_motor2_us": 1397.0,
+          "pwm_diff_us": 61.999809,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 4.998842,
+          "hydro_yaw_cmd_nm": 0.187646,
+          "motor_diff_equiv_nm": 0.188801,
+          "standard_yaw_cmd_nm": -0.002422,
+          "motor0_normalized": 0.560441,
+          "motor1_normalized": 0.497507,
+          "motor_diff_normalized": 0.062934,
+          "pwm_motor1_us": 1459.999829,
+          "pwm_motor2_us": 1397.999829,
+          "pwm_diff_us": 62.0,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.100849,
+          "hydro_yaw_cmd_nm": 0.192831,
+          "motor_diff_equiv_nm": 0.194245,
+          "standard_yaw_cmd_nm": -0.003041,
+          "motor0_normalized": 0.563186,
+          "motor1_normalized": 0.498437,
+          "motor_diff_normalized": 0.064748,
+          "pwm_motor1_us": 1462.999471,
+          "pwm_motor2_us": 1398.0,
+          "pwm_diff_us": 64.999471,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.197865,
+          "hydro_yaw_cmd_nm": 0.198608,
+          "motor_diff_equiv_nm": 0.200008,
+          "standard_yaw_cmd_nm": -0.002259,
+          "motor0_normalized": 0.514048,
+          "motor1_normalized": 0.447379,
+          "motor_diff_normalized": 0.066669,
+          "pwm_motor1_us": 1414.009596,
+          "pwm_motor2_us": 1347.009988,
+          "pwm_diff_us": 66.999608,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.29985,
+          "hydro_yaw_cmd_nm": 0.207667,
+          "motor_diff_equiv_nm": 0.209575,
+          "standard_yaw_cmd_nm": -0.002012,
+          "motor0_normalized": 0.473756,
+          "motor1_normalized": 0.403897,
+          "motor_diff_normalized": 0.069858,
+          "pwm_motor1_us": 1374.00706,
+          "pwm_motor2_us": 1304.007589,
+          "pwm_diff_us": 69.999471,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.401834,
+          "hydro_yaw_cmd_nm": 0.208273,
+          "motor_diff_equiv_nm": 0.209349,
+          "standard_yaw_cmd_nm": -0.000684,
+          "motor0_normalized": 0.459341,
+          "motor1_normalized": 0.389557,
+          "motor_diff_normalized": 0.069783,
+          "pwm_motor1_us": 1359.0025,
+          "pwm_motor2_us": 1290.002334,
+          "pwm_diff_us": 69.000167,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.498834,
+          "hydro_yaw_cmd_nm": 0.204006,
+          "motor_diff_equiv_nm": 0.20433,
+          "standard_yaw_cmd_nm": 0.000808,
+          "motor0_normalized": 0.476862,
+          "motor1_normalized": 0.408752,
+          "motor_diff_normalized": 0.06811,
+          "pwm_motor1_us": 1376.996845,
+          "pwm_motor2_us": 1308.99667,
+          "pwm_diff_us": 68.000175,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.600847,
+          "hydro_yaw_cmd_nm": 0.202193,
+          "motor_diff_equiv_nm": 0.202012,
+          "standard_yaw_cmd_nm": -0.002414,
+          "motor0_normalized": 0.559641,
+          "motor1_normalized": 0.492304,
+          "motor_diff_normalized": 0.067337,
+          "pwm_motor1_us": 1459.982101,
+          "pwm_motor2_us": 1391.982101,
+          "pwm_diff_us": 68.0,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.697855,
+          "hydro_yaw_cmd_nm": 0.19769,
+          "motor_diff_equiv_nm": 0.19784,
+          "standard_yaw_cmd_nm": -0.006306,
+          "motor0_normalized": 0.563509,
+          "motor1_normalized": 0.497562,
+          "motor_diff_normalized": 0.065947,
+          "pwm_motor1_us": 1463.999299,
+          "pwm_motor2_us": 1397.998948,
+          "pwm_diff_us": 66.000351,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.799881,
+          "hydro_yaw_cmd_nm": 0.198222,
+          "motor_diff_equiv_nm": 0.199511,
+          "standard_yaw_cmd_nm": -0.003852,
+          "motor0_normalized": 0.562261,
+          "motor1_normalized": 0.495757,
+          "motor_diff_normalized": 0.066504,
+          "pwm_motor1_us": 1462.000333,
+          "pwm_motor2_us": 1396.000333,
+          "pwm_diff_us": 66.0,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.896878,
+          "hydro_yaw_cmd_nm": 0.2013,
+          "motor_diff_equiv_nm": 0.203676,
+          "standard_yaw_cmd_nm": -0.002008,
+          "motor0_normalized": 0.562921,
+          "motor1_normalized": 0.495029,
+          "motor_diff_normalized": 0.067892,
+          "pwm_motor1_us": 1462.999814,
+          "pwm_motor2_us": 1395.000186,
+          "pwm_diff_us": 67.999629,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 5.99889,
+          "hydro_yaw_cmd_nm": 0.187517,
+          "motor_diff_equiv_nm": 0.190138,
+          "standard_yaw_cmd_nm": -0.002622,
+          "motor0_normalized": 0.562362,
+          "motor1_normalized": 0.498983,
+          "motor_diff_normalized": 0.063379,
+          "pwm_motor1_us": 1462.000167,
+          "pwm_motor2_us": 1398.999333,
+          "pwm_diff_us": 63.000833,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 6.100879,
+          "hydro_yaw_cmd_nm": 0.188025,
+          "motor_diff_equiv_nm": 0.191573,
+          "standard_yaw_cmd_nm": -0.001925,
+          "motor0_normalized": 0.549277,
+          "motor1_normalized": 0.485419,
+          "motor_diff_normalized": 0.063858,
+          "pwm_motor1_us": 1449.002167,
+          "pwm_motor2_us": 1385.002334,
+          "pwm_diff_us": 63.999833,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 6.197895,
+          "hydro_yaw_cmd_nm": 0.175592,
+          "motor_diff_equiv_nm": 0.179435,
+          "standard_yaw_cmd_nm": -0.001966,
+          "motor0_normalized": 0.504919,
+          "motor1_normalized": 0.445108,
+          "motor_diff_normalized": 0.059812,
+          "pwm_motor1_us": 1405.00771,
+          "pwm_motor2_us": 1345.007009,
+          "pwm_diff_us": 60.000701,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 6.299873,
+          "hydro_yaw_cmd_nm": 0.170385,
+          "motor_diff_equiv_nm": 0.175112,
+          "standard_yaw_cmd_nm": -0.000914,
+          "motor0_normalized": 0.469136,
+          "motor1_normalized": 0.410765,
+          "motor_diff_normalized": 0.058371,
+          "pwm_motor1_us": 1369.006001,
+          "pwm_motor2_us": 1311.005668,
+          "pwm_diff_us": 58.000333,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 6.399362,
+          "hydro_yaw_cmd_nm": 0.136251,
+          "motor_diff_equiv_nm": 0.144827,
+          "standard_yaw_cmd_nm": -0.003414,
+          "motor0_normalized": 0.472134,
+          "motor1_normalized": 0.423858,
+          "motor_diff_normalized": 0.048276,
+          "pwm_motor1_us": 1371.999487,
+          "pwm_motor2_us": 1323.997779,
+          "pwm_diff_us": 48.001709,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 6.498905,
+          "hydro_yaw_cmd_nm": 0.08607,
+          "motor_diff_equiv_nm": 0.095299,
+          "standard_yaw_cmd_nm": -0.004647,
+          "motor0_normalized": 0.49299,
+          "motor1_normalized": 0.461224,
+          "motor_diff_normalized": 0.031766,
+          "pwm_motor1_us": 1392.996203,
+          "pwm_motor2_us": 1360.993309,
+          "pwm_diff_us": 32.002893,
+          "turn_interval": "roll>0.01阶段"
+        },
+        {
+          "time_s": 6.598402,
+          "hydro_yaw_cmd_nm": -0.011299,
+          "motor_diff_equiv_nm": 0.002425,
+          "standard_yaw_cmd_nm": -0.009192,
+          "motor0_normalized": 0.513123,
+          "motor1_normalized": 0.512315,
+          "motor_diff_normalized": 0.000808,
+          "pwm_motor1_us": 1412.996583,
+          "pwm_motor2_us": 1411.991286,
+          "pwm_diff_us": 1.005297,
+          "turn_interval": "roll>0.01阶段"
+        }
+      ],
+      "evidence": [
+        {
+          "层级": "遥控器输入",
+          "直接证据": "RC4=1504..1505 us；yaw杆量=0",
+          "判定": "yaw信号未进入manual_control_setpoint"
+        },
+        {
+          "层级": "姿态/yaw-rate生成",
+          "直接证据": "协调转弯估计与反解目标 r=0.949",
+          "判定": "roll输入触发了正向协调偏航目标"
+        },
+        {
+          "层级": "Hydro控制分配",
+          "直接证据": "期望N与电机差动等效N r=0.9996",
+          "判定": "分配器没有吞掉yaw指令"
+        },
+        {
+          "层级": "PWM输出",
+          "直接证据": "归一化差动与PWM差动 r=0.9999",
+          "判定": "固件输出链把差动送到MAIN 4/5"
+        },
+        {
+          "层级": "机械/电气硬件",
+          "直接证据": "日志无推力、电流、转速和舵机温度",
+          "判定": "不能完全排除不对称，但不是本次现象的首要解释"
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "id": "log161_csv",
+      "label": "2026-07-30 log_161 CSV 话题",
+      "path": "csv/20260730",
+      "query": {
+        "engine": "python/pandas",
+        "description": "按微秒时间戳对齐遥控器、姿态、Hydro力矩、执行器和PWM话题。",
+        "language": "python",
+        "executed_at": "2026-07-30T15:45:45.823832Z",
+        "tables_used": [
+          "manual_control_setpoint",
+          "input_rc",
+          "vehicle_attitude",
+          "vehicle_mocap_odometry",
+          "vehicle_angular_velocity",
+          "hydro_velocity",
+          "hydro_torque_setpoint",
+          "vehicle_torque_setpoint",
+          "actuator_motors",
+          "actuator_outputs"
+        ],
+        "filters": [
+          "仅使用 log_161_2026-7-30-22-55-46",
+          "控制分配比较阶段定义为 manual_control_setpoint.roll > 0.01",
+          "排除 NaN 执行器样本和无效四元数样本"
+        ],
+        "metric_definitions": [
+          "相对yaw角=unwrap(yaw)-各姿态源首个有效yaw，单位deg",
+          "电机差动等效yaw力矩=-r0*Tmax*control[1]-r1*Tmax*control[0]，单位N*m",
+          "Pearson r 使用同一发布时间轴插值后的有限样本"
+        ]
+      }
+    },
+    {
+      "id": "log161_model",
+      "label": "log_161 CSV 与 ULog 参数快照的代码模型复算",
+      "path": "analysis/20260730_yaw_diagnosis/analyze_yaw.py",
+      "query": {
+        "engine": "python/pyulog/pandas",
+        "description": "用本次 ULog 参数和当前 Hydro 控制公式反解 yaw-rate 目标并复算协调转弯项。",
+        "language": "python",
+        "executed_at": "2026-07-30T15:45:45.823832Z",
+        "tables_used": [
+          "20260730/log_161_2026-7-30-22-55-46.ulg.initial_parameters",
+          "csv/20260730/log_161_*"
+        ],
+        "filters": [
+          "yaw-rate反解仅在HY_YR_I=HY_YR_D=HY_RLL_TO_YAW_FF=TRIM_YAW=0且力矩未限幅时成立",
+          "协调转弯估计省略 -sin(roll)*pitch_euler_rate_setpoint 耦合项"
+        ],
+        "metric_definitions": [
+          "反解yaw-rate目标=(N_cmd+HY_YR_P*r_actual)/(HY_YR_P+HY_YR_FF)",
+          "协调转弯主项=cos(roll)*cos(pitch)*tan(constrained_roll)*cos(pitch)*g/speed",
+          "speed=clip(sqrt(hydro_velocity.speed_squared),HY_AIRSPD_STALL,HY_AIRSPD_MAX)"
+        ]
+      }
+    }
+  ],
+  "package_info": {
+    "analysis": "20260730_yaw_diagnosis",
+    "sourceLog": "log_161_2026-7-30-22-55-46"
+  }
+}

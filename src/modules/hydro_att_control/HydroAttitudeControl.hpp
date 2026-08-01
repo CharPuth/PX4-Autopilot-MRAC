@@ -136,6 +136,17 @@ private:
 	 */
 	void parameters_update();
 
+	/**
+	 * @brief 发布 Hydro 三轴角速度目标。
+	 *
+	 * @usage Run() 在控制输入有效时发布计算结果，在输入无效、过期或模式不允许时发布零目标并请求重置积分。
+	 * @param body_rates_setpoint FRD 机体系三轴目标角速度，顺序为 roll、pitch、yaw，单位 rad/s。
+	 * @param reset_integral true 表示 HydroRateControl 应在消费该消息时清空角速度环积分。
+	 * @param now 当前单调时钟时间，单位 us，同时作为消息发布时间。
+	 * @return 无；输出通过 hydro_rates_setpoint uORB 话题发布。
+	 */
+	void publish_rates_setpoint(const matrix::Vector3f &body_rates_setpoint, bool reset_integral, hrt_abstime now);
+
 	uORB::SubscriptionCallbackWorkItem _att_sub{this, ORB_ID(vehicle_attitude)}; ///< 当前机体姿态订阅，更新时触发 Run()。
 	uORB::SubscriptionInterval _parameter_update_sub{ORB_ID(parameter_update), 1_s}; ///< 参数更新订阅，最多 1Hz 检查一次。
 
@@ -149,7 +160,7 @@ private:
 	// 发布给 HydroRateControl 的目标角速率（同样是 hydro_rates_setpoint）
 	uORB::Publication<vehicle_rates_setpoint_s> _rate_sp_pub{ORB_ID(hydro_rates_setpoint)}; ///< 三轴目标角速率输出。
 
-	vehicle_attitude_setpoint_s _att_sp{}; ///< 最新 hydro_attitude_setpoint，使用 roll/pitch 角度目标。
+	vehicle_attitude_setpoint_s _att_sp{}; ///< 最新 hydro_attitude_setpoint；当前控制只使用 roll/pitch 角度目标。
 	vehicle_rates_setpoint_s _rates_sp{}; ///< 本模块生成的 hydro_rates_setpoint 输出缓存。
 	vehicle_status_s _vehicle_status{}; ///< 当前 vehicle_status 缓存。
 	manual_control_setpoint_s _manual_control_setpoint{}; ///< 当前 yaw 遥控器输入缓存。

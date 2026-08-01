@@ -54,9 +54,13 @@ void LoggedTopics::add_default_topics()
 	add_topic("debug_key_value");
 	add_topic("debug_value");
 	add_topic("debug_vect");
+	add_topic("hydro_attitude_setpoint", 50);
+	add_topic("hydro_rates_setpoint", 20);
 	add_topic("hydro_torque_setpoint");
 	add_topic("hydro_thrust_setpoint");
 	add_topic("hydro_velocity");
+	add_topic("hydro_motors", 20);
+	add_topic("hydro_allocation_residual", 50);
 
 	// USER TOPIC END
 	add_topic("action_request");
