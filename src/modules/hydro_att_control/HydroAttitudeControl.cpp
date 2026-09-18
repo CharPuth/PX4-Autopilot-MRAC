@@ -37,9 +37,9 @@
 
 using namespace time_literals;
 
-static constexpr float MIN_COORDINATED_TURN_SPEED_M_S{0.1f}; ///< 协调转弯公式允许的最小分母，防止低速除零。
+static constexpr float MIN_EULER_YAW_RATE_DENOMINATOR{0.1f}; ///< 防止欧拉角速率反算在姿态奇异点附近除以接近零的数。
 static constexpr hrt_abstime ATTITUDE_INPUT_TIMEOUT{100_ms}; ///< vehicle_attitude 允许的最大消息年龄。
-static constexpr hrt_abstime CONTROL_INPUT_TIMEOUT{500_ms}; ///< 遥控、姿态目标和 Hydro 速度允许的最大消息年龄。
+static constexpr hrt_abstime CONTROL_INPUT_TIMEOUT{500_ms}; ///< 遥控和姿态目标允许的最大消息年龄。
 
 /**
  * @brief 判断 PX4 本地单调时钟时间戳是否仍在允许年龄内。
@@ -100,7 +100,7 @@ bool HydroAttitudeControl::init()
 }
 
 /**
- * @brief 更新 roll/pitch/yaw 姿态控制器参数。
+ * @brief 更新 roll/pitch 姿态控制器参数。
  *
  * @usage 构造函数和 parameter_update 到来时调用；参数来自 PX4 参数系统，角速度参数直接使用 rad/s。
  * @param 无。
@@ -121,9 +121,8 @@ void HydroAttitudeControl::parameters_update()
 	_pitch_ctrl.set_max_rate_pos(_param_hy_p_rmax_pos.get());
 	_pitch_ctrl.set_max_rate_neg(_param_hy_p_rmax_neg.get());
 
-	// Yaw 不按偏航角误差和时间常数控制；该上限只约束协调转弯控制器生成的 yaw 机体角速度。
-	// HY_Y_RMAX 直接以 rad/s 存储并传入控制器。
-	_yaw_ctrl.set_max_rate(_param_hy_y_rmax.get());
+	// yaw 杆目标在 Run() 中直接使用 HY_MAN_YR_MAX 和 HY_Y_RMAX 生成 FRD 机体系 r_sp。
+	// 保留旧 YawController 及空速参数文件，便于审查和回退，但运行时不再调用固定翼协调转弯模型。
 }
 
 /**
@@ -190,7 +189,6 @@ void HydroAttitudeControl::Run()
 		}
 
 		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
-		_hydro_velocity_sub.update(&_hydro_velocity);
 		_att_sp_sub.update(&_att_sp);
 
 		// 这些 timestamp 均由 PX4 本机 hrt_absolute_time() 写入，可与本轮 now 直接比较。
@@ -202,53 +200,49 @@ void HydroAttitudeControl::Run()
 		_vehicle_status_sub.update(&_vehicle_status);
 		const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB);
 		const bool in_manual = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL);
+		const bool armed = (_vehicle_status.arming_state ==
+				    vehicle_status_s::ARMING_STATE_ARMED); // 未解锁时不运行姿态控制器。
 
 		const bool attitude_setpoint_fresh = is_timestamp_fresh(_att_sp.timestamp, now, CONTROL_INPUT_TIMEOUT);
 		const bool attitude_setpoint_valid = attitude_setpoint_fresh && PX4_ISFINITE(_att_sp.roll_body)
 						     && PX4_ISFINITE(_att_sp.pitch_body);
 
-		if ((in_stab || in_manual) && attitude_fresh && attitude_finite && attitude_setpoint_valid) {
+		if (armed && (in_stab || in_manual) && attitude_fresh && attitude_finite && attitude_setpoint_valid) {
 			const matrix::Eulerf euler_angles(_R); ///< 当前姿态欧拉角，用于 roll/pitch 姿态误差计算。
 
-			const float configured_min_speed = _param_hy_airspd_stall.get();
-			const float configured_max_speed = _param_hy_airspd_max.get();
-			const float minimum_model_speed = PX4_ISFINITE(configured_min_speed) ?
-							  fmaxf(configured_min_speed, MIN_COORDINATED_TURN_SPEED_M_S) :
-							  MIN_COORDINATED_TURN_SPEED_M_S;
-			const float maximum_model_speed = PX4_ISFINITE(configured_max_speed) ?
-							  fmaxf(configured_max_speed, minimum_model_speed) : minimum_model_speed;
-			const bool velocity_fresh = is_timestamp_fresh(_hydro_velocity.timestamp, now, CONTROL_INPUT_TIMEOUT);
-			const bool velocity_valid = velocity_fresh && PX4_ISFINITE(_hydro_velocity.speed_squared)
-						    && _hydro_velocity.speed_squared >= 0.f;
-			const float measured_speed = velocity_valid ? sqrtf(_hydro_velocity.speed_squared) : 0.f;
-			// HY_AIRSPD_STALL 是协调转弯模型的最低有效速度，而不是低速时强行代入的虚拟速度。
-			// 先用原始实测速度判定模型是否有效，只有达到门槛后才做上下限约束。
-			const bool coordinated_turn_enabled = velocity_valid && PX4_ISFINITE(measured_speed)
-							      && measured_speed > minimum_model_speed;
-			const float coordinated_turn_speed = coordinated_turn_enabled ?
-							     math::constrain(measured_speed, minimum_model_speed, maximum_model_speed) :
-							     minimum_model_speed;
-			const float coordinated_roll_setpoint = coordinated_turn_enabled ? _att_sp.roll_body : 0.f;
+			const float manual_yaw_rate_max = PX4_ISFINITE(_param_hy_man_yr_max.get()) ?
+							  fabsf(_param_hy_man_yr_max.get()) : 0.f;
+			const float yaw_rate_limit = PX4_ISFINITE(_param_hy_y_rmax.get()) ? fabsf(_param_hy_y_rmax.get()) : 0.f;
+			// yaw 杆直接生成 FRD 机体系 r_sp，不再叠加 roll、航速或重力相关的协调转弯项。
+			const float yaw_body_rate_setpoint = math::constrain(manual_yaw * manual_yaw_rate_max,
+							     -yaw_rate_limit, yaw_rate_limit);
 
-			_roll_ctrl.control_roll(_att_sp.roll_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
-						euler_angles.theta());
-			_pitch_ctrl.control_pitch(_att_sp.pitch_body, _yaw_ctrl.get_euler_rate_setpoint(), euler_angles.phi(),
+			// 先取得期望 pitch 欧拉角速度，再由指定的机体系 r_sp 反算 yaw 欧拉角速度：
+			// r_sp = -sin(phi)*theta_dot_sp + cos(phi)*cos(theta)*psi_dot_sp。
+			_pitch_ctrl.control_pitch(_att_sp.pitch_body, 0.f, euler_angles.phi(), euler_angles.theta());
+			const float pitch_euler_rate_setpoint = _pitch_ctrl.get_euler_rate_setpoint();
+			const float yaw_rate_denominator = cosf(euler_angles.phi()) * cosf(euler_angles.theta());
+			float yaw_euler_rate_setpoint = 0.f; ///< 仅用于欧拉角速度到 p/q 的坐标变换，不是协调转弯目标。
+
+			if (PX4_ISFINITE(yaw_rate_denominator)
+			    && fabsf(yaw_rate_denominator) > MIN_EULER_YAW_RATE_DENOMINATOR) {
+				yaw_euler_rate_setpoint = (yaw_body_rate_setpoint
+							   + sinf(euler_angles.phi()) * pitch_euler_rate_setpoint)
+							  / yaw_rate_denominator;
+			}
+
+			// 坐标变换会使 p/q 随姿态和 r_sp 改变，但三个控制目标仍分别来自 roll、pitch 姿态误差和 yaw 杆。
+			_roll_ctrl.control_roll(_att_sp.roll_body, yaw_euler_rate_setpoint, euler_angles.phi(), euler_angles.theta());
+			_pitch_ctrl.control_pitch(_att_sp.pitch_body, yaw_euler_rate_setpoint, euler_angles.phi(),
 						  euler_angles.theta());
-			_yaw_ctrl.control_yaw(coordinated_roll_setpoint, _pitch_ctrl.get_euler_rate_setpoint(),
-					      euler_angles.phi(), euler_angles.theta(), coordinated_turn_speed);
 
 			matrix::Vector3f body_rates_setpoint(_roll_ctrl.get_body_rate_setpoint(),
 							     _pitch_ctrl.get_body_rate_setpoint(),
-							     _yaw_ctrl.get_body_rate_setpoint());
-
-			// manual_control_setpoint.yaw 的正方向就是 FRD 正 yaw；STAB 与 MANUAL 必须使用同一符号约定。
-			body_rates_setpoint(2) = math::constrain(body_rates_setpoint(2)
-						 + manual_yaw * _param_hy_man_yr_max.get(),
-						 -_param_hy_y_rmax.get(), _param_hy_y_rmax.get());
+							     yaw_body_rate_setpoint);
 			publish_rates_setpoint(body_rates_setpoint, false, now);
 
 		} else {
-			// 模式不允许或任一关键输入过期时，显式覆盖 HydroRateControl 的旧目标并清空积分。
+			// 未解锁、模式不允许或关键输入过期时，覆盖旧目标并要求角速度层清空积分。
 			publish_rates_setpoint(matrix::Vector3f{}, true, now);
 		}
 	}
@@ -320,7 +314,7 @@ int HydroAttitudeControl::print_usage(const char *reason)
 hydro_att_control converts `hydro_attitude_setpoint` and current `vehicle_attitude` into `hydro_rates_setpoint`.
 
 - STAB: hydro_attitude_setpoint roll/pitch angles -> body rate setpoint.
-- yaw rate combines coordinated-turn control with the RC yaw input.
+- yaw body-rate setpoint comes directly from the RC yaw input; no fixed-wing coordinated-turn term is used.
 )DESCR_STR");
 
 	PRINT_MODULE_USAGE_NAME("hydro_att_control", "controller");

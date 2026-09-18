@@ -69,7 +69,8 @@ float constrain_output(float x, const SimplePIDParams &params)
 
 float SimplePID::update(float setpoint, float measurement,
 			const SimplePIDParams &params,
-			float feedforward_input)
+			float feedforward_input, bool integral_enabled,
+			bool measurement_updated, hrt_abstime measurement_timestamp)
 {
 	// 非有限状态不能继续使用旧积分和微分基准，否则恢复时会产生尖峰。
 	if (!PX4_ISFINITE(setpoint) || !PX4_ISFINITE(measurement)) {
@@ -78,9 +79,14 @@ float SimplePID::update(float setpoint, float measurement,
 	}
 
 	if (!_initialized) {
-		// 首帧只建立时间和测量基准，不计算微分也不累加积分。
-		reset();
-		return 0.f;
+		// 首帧必须同时建立控制时钟和测量基准。只重置时钟会在下一帧把绝对测量值误当作变化量。
+		_dt = 0.f;
+		_last_time_us = hrt_absolute_time();
+		_last_measurement_timestamp = (measurement_timestamp != 0) ? measurement_timestamp : _last_time_us;
+		_last_measurement_update_time_us = _last_time_us;
+		_last_error = setpoint - measurement;
+		_last_measurement = measurement;
+		_initialized = true;
 	}
 
 	const float error = setpoint - measurement;
@@ -99,13 +105,49 @@ float SimplePID::update(float setpoint, float measurement,
 	_pout = kp * controlled_error;
 
 	_dt = DWT_GetDeltaT(&_last_time_us);
-	const bool dt_valid = PX4_ISFINITE(_dt) && _dt >= 1e-4f && _dt <= 0.1f;
+	const float dt_min = (PX4_ISFINITE(params.dt_min) && (params.dt_min > 0.f)) ? params.dt_min : 1e-4f;
+	const float dt_max = (PX4_ISFINITE(params.dt_max) && (params.dt_max >= dt_min)) ? params.dt_max : 0.1f;
+	const bool dt_valid = PX4_ISFINITE(_dt) && (_dt >= dt_min) && (_dt <= dt_max);
 
-	if (dt_valid) {
-		// 对测量做微分而不是对误差做微分，避免设定值跳变直接引起 D 项冲击。
-		const float measurement_rate = (measurement - _last_measurement) / _dt;
-		_dout = PX4_ISFINITE(measurement_rate) ? -kd * measurement_rate : 0.f;
+	if (measurement_updated) {
+		const hrt_abstime current_measurement_timestamp =
+			(measurement_timestamp != 0) ? measurement_timestamp : hrt_absolute_time();
+		float measurement_dt{0.f};
 
+		if ((_last_measurement_timestamp != 0)
+		    && (current_measurement_timestamp > _last_measurement_timestamp)) {
+			const hrt_abstime measurement_interval_us =
+				current_measurement_timestamp - _last_measurement_timestamp;
+			measurement_dt = static_cast<float>(measurement_interval_us) * 1e-6f;
+		}
+
+		const bool measurement_dt_valid = PX4_ISFINITE(measurement_dt)
+						  && (measurement_dt >= dt_min) && (measurement_dt <= dt_max);
+
+		if (measurement_dt_valid) {
+			// 测量微分使用物理采样间隔，避免低频测量在100 Hz控制循环中被放大成脉冲。
+			const float measurement_rate = (measurement - _last_measurement) / measurement_dt;
+			_dout = PX4_ISFINITE(measurement_rate) ? -kd * measurement_rate : 0.f;
+
+		} else {
+			// 时间戳首次建立、倒退或间隔过大时只重建基准，不生成微分冲击。
+			_dout = 0.f;
+		}
+
+		_last_measurement = measurement;
+		_last_measurement_timestamp = current_measurement_timestamp;
+		_last_measurement_update_time_us = _last_time_us;
+
+	} else if ((_last_measurement_update_time_us != 0) && (_last_time_us >= _last_measurement_update_time_us)) {
+		const float measurement_age = static_cast<float>(_last_time_us - _last_measurement_update_time_us) * 1e-6f;
+
+		if (measurement_age > dt_max) {
+			// 动捕短暂保持期间零阶保持D项；超过允许测量间隔后清零，避免断流时持续施加旧阻尼力。
+			_dout = 0.f;
+		}
+	}
+
+	if (dt_valid && integral_enabled) {
 		const float integral_delta = ki * controlled_error * _dt;
 		const float candidate_i = abs_limit(_iout + integral_delta, integral_limit);
 		const float candidate_sum = _ffout + _pout + candidate_i + _dout;
@@ -118,14 +160,9 @@ float SimplePID::update(float setpoint, float measurement,
 						     candidate_sum < params.min_output &&
 						     integral_delta < 0.f;
 
-		if (!drives_upper_saturation && !drives_lower_saturation &&
-		    PX4_ISFINITE(candidate_i)) {
+		if (!drives_upper_saturation && !drives_lower_saturation && PX4_ISFINITE(candidate_i)) {
 			_iout = candidate_i;
 		}
-
-	} else {
-		// 周期异常时保留 P、I 和前馈，但禁止本帧积分/微分更新。
-		_dout = 0.f;
 	}
 
 	const float output = constrain_output(_ffout + _pout + _iout + _dout, params);
@@ -137,7 +174,6 @@ float SimplePID::update(float setpoint, float measurement,
 	}
 
 	_last_error = error;
-	_last_measurement = measurement;
 	_last_output = output;
 
 	return _last_output;
@@ -146,13 +182,18 @@ float SimplePID::update(float setpoint, float measurement,
 void SimplePID::reset()
 {
 	_dt = 0.f;
-	_last_time_us = hrt_absolute_time();
+	_last_time_us = 0;
+	_last_measurement_timestamp = 0;
+	_last_measurement_update_time_us = 0;
 
 	_ffout = 0.f;
 	_pout = 0.f;
 	_iout = 0.f;
 	_dout = 0.f;
 	_last_output = 0.f;
+	_last_error = 0.f;
+	_last_measurement = 0.f;
 
-	_initialized = true;
+	// 下一次有效 update() 必须用届时的实际测量重新建立微分基准。
+	_initialized = false;
 }

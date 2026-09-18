@@ -1,8 +1,0 @@
-timestamp,timestamp_sample,switch_changes,mode_slot,arm_switch,return_switch,loiter_switch,offboard_switch,kill_switch,gear_switch,transition_switch,photo_switch,video_switch,engage_main_motor_switch
-2875858703,2875827775,8,3,1,3,0,0,3,0,0,0,0,0
-2876863725,2876844029,8,3,1,3,0,0,3,0,0,0,0,0
-2877868703,2877836181,8,3,1,3,0,0,3,0,0,0,0,0
-2878873725,2878855830,8,3,1,3,0,0,3,0,0,0,0,0
-2879878737,2879861820,8,3,1,3,0,0,3,0,0,0,0,0
-2880898705,2880867485,8,3,1,3,0,0,3,0,0,0,0,0
-2881903743,2881884814,8,3,1,3,0,0,3,0,0,0,0,0

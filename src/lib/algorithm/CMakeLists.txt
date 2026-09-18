@@ -31,10 +31,36 @@
 #
 ############################################################################
 
-px4_add_library(algorithm velocityCalc.cpp
-                          Kalman.cpp
-                          SpeedMRAC.cpp
-                          DepthMRAC.cpp
-                          SimplePID.cpp
-			  timer.cpp
-		)
+px4_add_library(algorithm
+	velocityCalc.cpp
+	PairedDepthWindow.cpp
+	SpeedMRAC.cpp
+	DepthMRAC.cpp
+	SimplePID.cpp
+	timer.cpp
+)
+
+px4_add_unit_gtest(
+	SRC pairedDepthWindowTest.cpp
+	EXTRA_SRCS PairedDepthWindow.cpp
+)
+
+px4_add_unit_gtest(
+	SRC velocityCalcTest.cpp
+	EXTRA_SRCS velocityCalc.cpp
+)
+
+px4_add_unit_gtest(
+	SRC mracSampleTimingTest.cpp
+	EXTRA_SRCS
+		DepthMRAC.cpp
+		SpeedMRAC.cpp
+		timer.cpp
+)
+
+px4_add_unit_gtest(
+	SRC simplePIDTest.cpp
+	EXTRA_SRCS
+		SimplePID.cpp
+		timer.cpp
+)

@@ -2784,6 +2784,14 @@ MavlinkReceiver::handle_message_debug(mavlink_message_t *msg)
 	_debug_value_pub.publish(debug_topic);
 }
 
+/**
+ * @brief 功能：解码 MAVLink DEBUG_VECT，并为 Hydro 提取专用动捕位置。
+ *
+ * @param msg 输入参数：收到的 MAVLink 消息；name="mocap_xyz" 时 x/y/z 为 Motive 原始三轴位置。
+ * @return 无；始终发布 debug_vect，且匹配 mocap_xyz 名称时额外发布 hydro_mocap。
+ *
+ * @usage 由 MAVLink 接收分发表调用；动捕物理时间优先使用 DEBUG_VECT.time_usec，零值回退到接收时间。
+ */
 void
 MavlinkReceiver::handle_message_debug_vect(mavlink_message_t *msg)
 {
@@ -2792,7 +2800,8 @@ MavlinkReceiver::handle_message_debug_vect(mavlink_message_t *msg)
 
 	debug_vect_s debug_topic{};
 
-	debug_topic.timestamp = hrt_absolute_time();
+	const hrt_abstime now = hrt_absolute_time();
+	debug_topic.timestamp = now;
 	memcpy(debug_topic.name, debug_msg.name, sizeof(debug_topic.name));
 	debug_topic.name[sizeof(debug_topic.name) - 1] = '\0'; // enforce null termination
 	debug_topic.x = debug_msg.x;
@@ -2800,6 +2809,18 @@ MavlinkReceiver::handle_message_debug_vect(mavlink_message_t *msg)
 	debug_topic.z = debug_msg.z;
 
 	_debug_vect_pub.publish(debug_topic);
+
+	if (strncmp(debug_topic.name, "mocap_xyz", sizeof(debug_topic.name)) == 0) {
+		// /mavros/debug_value/send 的 DEBUG_VECT x/y/z 未经过坐标插件转换。
+		hydro_mocap_s mocap{};
+		mocap.timestamp = now;
+		mocap.timestamp_sample = (debug_msg.time_usec != 0) ?
+					 _mavlink_timesync.sync_stamp(debug_msg.time_usec) : now;
+		mocap.position_motive[0] = debug_msg.x;
+		mocap.position_motive[1] = debug_msg.y;
+		mocap.position_motive[2] = debug_msg.z;
+		_hydro_mocap_pub.publish(mocap);
+	}
 }
 
 void

@@ -1,0 +1,6 @@
+log_id,experiment_rows,experiment_duration_s,mocap_rows,usable_depth_control,active_rows,active_median_dt_s,active_max_dt_s,active_required_null_rate,active_duplicate_timestamps,active_nonmonotonic_timestamps,active_mocap_rows,active_mocap_median_dt_s,active_mocap_max_dt_s
+469,1065,10.640044999999999,330,True,636,0.01,0.01031,0.0,0.0,0.0,200.0,0.03189,0.098201
+470,583,5.819997,196,False,0,,,,,,,,
+471,1723,17.219998999999998,565,True,628,0.01,0.010251999999999999,0.0,0.0,0.0,216.0,0.031003,0.056499
+472,5221,82.970001,1416,True,663,0.01,0.010232999999999999,0.0,0.0,0.0,222.0,0.029226,0.103935
+473,932,10.92989,237,True,681,0.01,0.010185999999999999,0.0,0.0,0.0,200.0,0.034235,0.074441

@@ -50,6 +50,7 @@
 #include <drivers/drv_hrt.h>
 
 #include <lib/perf/perf_counter.h>
+#include <lib/geo/geo.h>
 
 #include <px4_platform_common/defines.h>
 #include <px4_platform_common/module.h>
@@ -60,24 +61,31 @@
 #include <uORB/Subscription.hpp>
 #include <uORB/SubscriptionInterval.hpp>
 
+#include <uORB/topics/actuator_motors.h>
+#include <uORB/topics/actuator_servos.h>
 #include <uORB/topics/battery_status.h>
 #include <uORB/topics/debug_array.h>
 #include <uORB/topics/debug_value.h>
+#include <uORB/topics/hydro_mocap.h>
 #include <uORB/topics/manual_control_setpoint.h>
 #include <uORB/topics/parameter_update.h>
+#include <uORB/topics/rtk_gps.h>
 #include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/vehicle_attitude_setpoint.h>
-#include <uORB/topics/vehicle_acceleration.h>
 #include <uORB/topics/vehicle_angular_velocity.h>
-#include <uORB/topics/vehicle_odometry.h>
 #include <uORB/topics/vehicle_thrust_setpoint.h>
 #include <uORB/topics/vehicle_status.h>
 #include <uORB/topics/hydro_allocation_residual.h>
+#include <uORB/topics/hydro_depth_mrac_debug.h>
+#include <uORB/topics/hydro_experiment_data.h>
 #include <uORB/topics/hydro_velocity.h>
+#include <uORB/topics/depth_estimated.h>
 
 #include <matrix/math.hpp>
 
 #include <lib/algorithm/DepthMRAC.hpp>
+#include <lib/algorithm/HydroMotorState.hpp>
+#include <lib/algorithm/PairedDepthWindow.hpp>
 #include <lib/algorithm/velocityCalc.hpp>
 #include <lib/algorithm/SpeedMRAC.hpp>
 #include <lib/algorithm/SimplePID.hpp>
@@ -139,6 +147,33 @@ public:
 
 private:
 	/**
+	 * @brief 汇总一个控制周期中由 Run() 产生的深度 MRAC 调试状态。
+	 *
+	 * @usage Run() 初始化默认无效值并在对应处理阶段填充，最后交给 publish_depth_mrac_debug()。
+	 */
+	struct DepthMracDebugCycle {
+		hrt_abstime timestamp{0}; ///< 本控制周期发布时刻，单位 us。
+		hrt_abstime timestamp_sample{0}; ///< 最近接受的 HY_STATE_SRC 物理样本时刻，单位 us。
+		float depth_setpoint{NAN}; ///< 本周期深度目标，NED 向下为正，单位 m。
+		float depth{NAN}; ///< 本周期控制器深度状态，NED 向下为正，单位 m。
+		float depth_velocity{NAN}; ///< 本周期控制器深度速度状态，向下为正，单位 m/s。
+		float baseline_force{NAN}; ///< 本周期深度 MRAC 基线力，单位 N。
+		float force_command_unscaled{NAN}; ///< 电池补偿前深度力指令，单位 N。
+		float force_command_published{NAN}; ///< 实际发布的深度力指令，单位 N。
+		float adaptation_dt{NAN}; ///< 送入深度自适应律的物理采样间隔，单位 s。
+		bool mocap_sample_accepted{false}; ///< 本周期主位置样本是否接受；RTK 模式表示 N/E 两轴，动捕表示三轴。
+		bool depth_sample_accepted{false}; ///< 本周期深度轴样本是否接受。
+		bool velocity_updated{false}; ///< 本周期是否由新的深度物理样本更新垂向速度。
+		bool aligned_state_updated{false}; ///< 本周期是否生成新的成对深度拟合状态。
+		bool adaptation_error_valid{false}; ///< 本周期是否向深度 MRAC 提交同相位误差。
+		bool allocation_feedback_enabled{false}; ///< 本周期是否使用新鲜分配残差。
+		bool adaptive_control_enabled{false}; ///< 深度自适应控制参数是否开启。
+		bool motor_output_enabled{false}; ///< 本周期电机输出门是否开启。
+		bool mrac_state_valid{false}; ///< 本周期深度 MRAC 所需状态是否均有效。
+		bool mrac_active{false}; ///< 本周期是否实际运行 MRAC。
+	};
+
+	/**
 	 * @brief 模块主循环，由 WorkQueue 按固定周期调度。
 	 *
 	 * @usage 内部完成参数更新、速度估计、姿态目标和期望力 setpoint 发布。
@@ -153,26 +188,88 @@ private:
 	void _update_cached_params_from_param_system();
 
 	/**
-	 * @brief 清除速度 PID 和深度串级 PID 状态，并标记 MRAC 需在下一个有效控制周期重置。
+	 * @brief 清除所有 PID 积分，并用当前测量重置 MRAC 参考模型和自适应参数。
 	 * @param 无。
 	 * @return 无。
-	 * @usage 离开 STAB、状态无效或 PID/MRAC 选择发生变化时调用。
+	 * @usage 未解锁、离开 STAB、状态无效或 PID/MRAC 选择发生变化时调用。
 	 */
 	void reset_controllers();
 
-	// 动捕位置输入：周期 Run() 中发现更新时刷新动捕 watchdog 并进入速度/深度控制器。
-	uORB::Subscription _mocap_odometry_sub{ORB_ID(vehicle_mocap_odometry)};
+	/**
+	 * @brief 功能：清空当前运动数据源对应的原点、watchdog、速度滑窗和控制器状态。
+	 * @param 无。
+	 * @return 无。
+	 * @usage HY_STATE_SRC 或 HY_GPS_DE_SRC 发生切换后在 Run() 中调用，禁止不同坐标原点和时间轴的样本混入同一估计窗口。
+	 */
+	void reset_state_source();
+
+	/**
+	 * @brief 用同一组已接受深度样本的时间轴拟合实际深度和接收周期参考深度。
+	 *
+	 * @param depth_sample 实际深度轴已经接受的深度样本，NED向下为正，单位m。
+	 * @param sample_timestamp 当前所选状态源已接受位置样本的物理时间戳，单位 us。
+	 * @return true 表示本样本在共同回归时间坐标上生成了两条有效位置和速度；false 表示仍在预热或输入无效。
+	 * @usage 仅在 MRAC 运行且实际深度轴接受新样本时调用；返回 false 的样本周期冻结深度自适应参数。
+	 */
+	bool update_paired_depth_state(float depth_sample, hrt_abstime sample_timestamp);
+
+	/**
+	 * @brief 发布控制周期对齐的深度 MRAC 自适应诊断数据。
+	 *
+	 * @param cycle 本周期时刻、命令和有效性标志汇总。
+	 * @return 无；结果通过 hydro_depth_mrac_debug 发布并由 logger 全频记录。
+	 * @usage 正常控制路径和所选状态源超时路径各在返回前调用一次，保证日志连续显示冻结原因和有效性。
+	 */
+	void publish_depth_mrac_debug(const DepthMracDebugCycle &cycle);
+
+	/**
+	 * @brief 发布控制周期对齐的论文试验数据。
+	 *
+	 * @param now 输入参数：本次 100 Hz 控制循环发布时间戳，单位 us。
+	 * @param velocity_ned 输入参数：当前滑窗 NED 速度 [vN,vE,vD]，单位 m/s。
+	 * @param attitude_euler 输入参数：当前机体 [roll,pitch,yaw] 欧拉角，单位 rad。
+	 * @param thrust_setpoint 输入参数：本周期实际发布给 HydroAllocator 的 Fx/Fz 命令，单位 N。
+	 * @param speed_setpoint 输入参数：本周期控制器使用的水平速度目标，单位 m/s。
+	 * @param depth_setpoint 输入参数：本周期控制器使用的 NED 深度目标，单位 m。
+	 * @param attitude_valid 输入参数：姿态四元数是否有效。
+	 * @param experiment_active 输入参数：本周期是否属于解锁、STAB、状态有效且电机开启的试验段。
+	 * @return 无；结果通过 hydro_experiment_data 发布并由 logger 全频记录。
+	 *
+	 * @usage Run() 完成本周期力命令计算后调用一次；函数同时维护当前试验段的最大横向速度和漂移。
+	 */
+	void publish_experiment_data(hrt_abstime now, const matrix::Vector3f &velocity_ned,
+				     const matrix::Eulerf &attitude_euler,
+				     const vehicle_thrust_setpoint_s &thrust_setpoint, float speed_setpoint, float depth_setpoint,
+				     bool attitude_valid, bool experiment_active);
+
+	/**
+	 * @brief 判断本周期是否应发布 debug_array，并推进下一次发布截止时间。
+	 *
+	 * @param now 输入参数：当前控制周期时间戳，单位 us。
+	 * @return true 表示本周期应发布；false 表示未到截止时间或 HY_DBG_RATE=0。
+	 *
+	 * @usage 正常控制和所选状态源超时两条 debug_array 路径在构造消息前调用，保证共用同一频率和停发规则。
+	 */
+	bool should_publish_debug_array(hrt_abstime now);
+
+	// 动捕位置输入：由 MAVLink DEBUG_VECT(name="mocap_xyz") 的 x/y/z 专用转换而来。
+	uORB::Subscription _hydro_mocap_sub{ORB_ID(hydro_mocap)};
+	// 差分 GPS 输入：UART 独立解析 RMC/GGA/BESTNAVA，并按 RMC > GNGGA > BESTNAVA 逐字段择优。
+	uORB::Subscription _rtk_gps_sub{ORB_ID(rtk_gps)};
+	// 深度传感器输入： 由DepthEstimator提供。
+	uORB::Subscription _depth_estimated_sub{ORB_ID(depth_estimated)};
 
 	// 遥控器输入：周期 Run() 中轮询，未更新时沿用上一帧缓存。
 	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
 	// 电池状态：读取电压补偿比例，只用于缩放最终发布的物理期望力。
 	uORB::Subscription _battery_status_sub{ORB_ID(battery_status)};
 
-	// 额外传感：姿态、加速度、角速度
-	uORB::Subscription _vehicle_attitude_sub{ORB_ID(vehicle_attitude)};               ///< 机体姿态 q_nb，用于速度从世界系转 body FRD
-	uORB::Subscription _vehicle_acceleration_sub{ORB_ID(vehicle_acceleration)};       ///< body FRD 加速度，Kalman 预测输入，包含重力
+	// 额外传感：姿态只提取 roll/pitch 做深度杆臂补偿；角速度用于控制器。
+	uORB::Subscription _vehicle_attitude_sub{ORB_ID(vehicle_attitude)};               ///< 机体姿态；禁止使用其中的绝对 yaw。
 	uORB::Subscription _vehicle_angular_velocity_sub{ORB_ID(vehicle_angular_velocity)}; ///< body FRD 角速度，取 pitch rate 给控制器
 	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)};                  ///< 当前导航状态，用于只在自稳模式运行位置控制器
+	uORB::Subscription _actuator_motors_sub{ORB_ID(actuator_motors)};                ///< 控制分配后的标准电机归一化输出，供 actuator debug_array 记录
+	uORB::Subscription _actuator_servos_sub{ORB_ID(actuator_servos)};                ///< 控制分配后的标准舵机归一化输出，供 actuator debug_array 记录
 
 	// 最新分配残差信号（用于PCH/MRAC残差反馈）
 	uORB::Subscription _hydro_allocation_residual_sub{ORB_ID(hydro_allocation_residual)};
@@ -186,52 +283,83 @@ private:
 	// 任务2/3：发布期望力（用于后续控制分配）
 	uORB::Publication<vehicle_thrust_setpoint_s> _hydro_thrust_sp_pub{ORB_ID(hydro_thrust_setpoint)};
 	uORB::Publication<hydro_velocity_s> _hydro_velocity_pub{ORB_ID(hydro_velocity)}; ///< 发布 hydro 速度估计，供分配器计算水翼动压
-	uORB::Publication<debug_array_s> _velocity_debug_array_pub{ORB_ID(debug_array)}; ///< 发布两种速度算法结果，供 PlotJuggler 对比
+	uORB::Publication<hydro_depth_mrac_debug_s> _hydro_depth_mrac_debug_pub{ORB_ID(hydro_depth_mrac_debug)}; ///< 发布 100 Hz 深度 MRAC 自适应诊断数据。
+	uORB::Publication<hydro_experiment_data_s> _hydro_experiment_data_pub{ORB_ID(hydro_experiment_data)}; ///< 发布 100 Hz 论文试验曲线数据。
+	uORB::Publication<debug_array_s> _velocity_debug_array_pub{ORB_ID(debug_array)}; ///< 发布滑窗世界系速度和无 yaw 的速度派生量。
 
 	// 订阅缓存
 	manual_control_setpoint_s _manual_control_setpoint{};       ///< 遥控器输入缓存
 	vehicle_attitude_s _vehicle_attitude{};                     ///< 姿态消息缓存，四元数表示 body 到世界系
 	vehicle_angular_velocity_s _vehicle_angular_velocity{};     ///< 角速度消息缓存，单位 rad/s
-	vehicle_odometry_s _mocap_odometry{};                       ///< 外部视觉/动捕里程计输入缓存，position 单位 m
-	vehicle_acceleration_s _vehicle_acceleration{};             ///< 加速度消息缓存，body FRD，单位 m/s^2
+	hydro_mocap_s _hydro_mocap{};                               ///< 未经 MAVROS ENU->NED 转换的 Motive x/y/z 动捕缓存，单位 m。
+	rtk_gps_s _rtk_gps{};                                       ///< UART 发布的差分 GPS 经纬度、高度、NED 速度及有效性缓存。
+	depth_estimated_s _hydro_depth{};                          ///< 深度传感器缓存，单位 m。
 	vehicle_status_s _vehicle_status{};                         ///< 车辆模式状态缓存
+	actuator_motors_s _actuator_motors{};                       ///< 最近发布的标准电机控制量缓存，control 范围 [-1, 1]
+	actuator_servos_s _actuator_servos{};                       ///< 最近发布的标准舵机控制量缓存，control 范围 [-1, 1]
 	hydro_allocation_residual_s _hydro_allocation_residual{};   ///< 控制分配残差缓存，符号约定由allocator发布端定义
-	matrix::Vector3f _mocap_imu_position_ned{NAN, NAN, NAN};     ///< 坐标旋转和杆臂补偿后的 IMU 原点 NED 位置，单位 m
+	matrix::Vector3f _position_ned{NAN, NAN, NAN};               ///< 当前所选数据源转换后的局部 NED 位置，单位 m。
+	matrix::Vector3f _mocap_lever_arm_body{-0.05f, 0.f, 0.30f}; ///< 刚体原点到深度控制参考点的 Body FRD 杆臂，单位 m。
+	MapProjection _rtk_map_projection{};                         ///< 把 WGS84 差分 GPS 经纬度投影到首个有效样本定义的局部 N/E。
+	double _rtk_reference_altitude_msl_m{NAN};                   ///< GPS 模式局部 Down=0 对应的首帧 MSL 高度，单位 m。
+	float _rtk_speed_m_s{NAN};                                  ///< 最近被位置滑窗接受的 GPS 水平地速模长，单位 m/s。
+	matrix::Vector2f _rtk_velocity_ne{NAN, NAN};                 ///< 最近被位置滑窗接受的 GPS North/East 地速，单位 m/s。
+	float _rtk_velocity_down_m_s{NAN};                           ///< 最近被位置滑窗接受的 BESTNAVA NED Down 垂速，单位 m/s。
 
 	// 估计/派生状态（自适应控制可能用到）
-	float _u{NAN};       // body-x (FRD) forward speed
-	float _w{NAN};       // body-z (FRD) down speed
+	float _u{NAN};       ///< 不使用 yaw 的 NED 水平速度模长，单位 m/s；作为前向速度代理。
+	float _w{NAN};       ///< 不使用 yaw 的 NED 垂向速度，向下为正，单位 m/s；作为 body-z 速度代理。
 	float _hdot{NAN};    // depth rate (depth positive down)
 	float _h{NAN};       // depth estimate (positive down)
 	float _q{NAN};       // body-y pitch rate (rad/s)
 
-	VelocityCalc::Method _velocity_method{VelocityCalc::Method::SlidingWindow}; ///< 速度估计方法：0=滑窗，1=Kalman
-	VelocityCalc _velocity_calc_sliding{};               ///< 始终运行的滑动窗口速度估计器
-	VelocityCalc _velocity_calc_kalman{};                ///< 始终运行的 Kalman 速度估计器
-	VelocityCalc::Params _velocity_calc_params{};        ///< 从 QGC 参数缓存后的速度估计器参数
+	VelocityCalc _velocity_calc{};                        ///< 实际 NED 位置的逐轴滑动窗口速度估计器；RTK 模式允许 N/E/D 使用独立时间戳。
+	PairedDepthWindow _paired_depth_window{};              ///< 实际/参考深度共用时间戳的标量窗口，生成同相位位置和速度误差。
+	VelocityCalc::Params _velocity_calc_params{};         ///< 从 QGC 参数缓存后的滑动窗口参数。
 	bool _sliding_ready{false}; // 滑动窗口是否开始输出有效数据。
+	bool _paired_depth_state_valid{false}; ///< 成对深度窗口是否已经产生过有效状态；复位或重新预热时为 false。
+	bool _experiment_range_tracking_active{false}; ///< 当前是否正在累计一个有效试验段的横向范围指标。
+	float _experiment_lateral_position_initial{NAN}; ///< 当前试验段起点 y0，即 NED East 位置，单位 m。
+	float _experiment_max_lateral_velocity{NAN}; ///< 当前试验段累计的最大横向速度绝对值，单位 m/s。
+	float _experiment_max_lateral_drift{NAN}; ///< 当前试验段累计的 max|y-y0|，单位 m。
 
 	// 控制器状态
-	hrt_abstime _last_velocity_debug_pub{0};             ///< 上一次 debug_array 速度对比发布时间戳，单位 us
-	int32_t _debug_array_type{0}; ///< QGC 参数选择的 debug_array 数据类型：0=velocity，1=control，2=residual。
+	hrt_abstime _next_debug_array_pub{0}; ///< 下一次 debug_array 发布截止时间，单位 us；0 表示等待初始化调度。
+	int32_t _debug_array_type{0}; ///< QGC 参数选择：0=velocity，1=PID，2=residual，3=actuator，4=MRAC。
+	int32_t _debug_array_rate_hz{2}; ///< debug_array 整数发送频率，单位 Hz；0 表示完全停发。
 
-	DEV_TIMER_t _mocap_update_timer{};                   ///< 动捕更新 watchdog；收到新 vehicle_mocap_odometry 时重启。
+	DEV_TIMER_t _state_update_timer{};                   ///< 所选水平运动数据源 watchdog；仅由新鲜且有效的主状态样本重启。
+	DEV_TIMER_t _depth_update_timer{};                   ///< RTK 模式所选深度源 watchdog；由独立的新鲜有效深度样本重启。
+	hrt_abstime _last_state_sample_timestamp{0};         ///< 最近接受的所选数据源物理采样时间戳，防止重复发布刷新估计器。
+	hrt_abstime _last_depth_sample_timestamp{0};         ///< 最近接收的所选深度源物理采样时间戳；GPS 高度与深度计共用去重入口。
+	hrt_abstime _last_depth_mrac_adaptation_sample_timestamp{0}; ///< 深度 MRAC 最近高度物理样本时间戳，单位 us。
+	hrt_abstime _last_speed_mrac_adaptation_sample_timestamp{0}; ///< 速度 MRAC 最近水平速度样本时间戳，单位 us。
 
 	perf_counter_t _loop_perf{nullptr};
 
 	// STAB force controllers (library)
 	DepthMRAC _depth_mrac{};
 	SpeedMRAC _speed_mrac{};
-	SimplePID _depth_position_pid{}; ///< 深度串级外环 PID：深度误差转换为垂向速度目标，向下为正。
+	SimplePID _depth_position_pid{}; ///< 深度位置 PID：普通 PID 模式输出 Fz，串级 PID 模式输出垂向速度目标。
 	SimplePID _depth_velocity_pid{}; ///< 深度串级内环 PID：垂向速度误差转换为机体 z 向期望力 Fz。
 	SimplePID _speed_pid{}; ///< 合速度通道 PID，输出为机体 x 向期望力 Fx。
-	SimplePIDParams _depth_position_pid_params{}; ///< QGC 配置的深度外环 PID 参数和垂向速度目标限制。
+	SimplePIDParams _depth_position_pid_params{}; ///< 串级 PID 模式的深度外环参数和垂向速度目标限制。
+	SimplePIDParams _depth_direct_pid_params{}; ///< 普通 PID 模式的深度 PID 参数和 Fz 限制。
 	SimplePIDParams _depth_velocity_pid_params{}; ///< QGC 配置的深度速度内环 PID 参数和 Fz 限制。
 	SimplePIDParams _speed_pid_params{}; ///< QGC 配置的合速度 PID 参数和 Fx 限制。
 
 	bool _is_pid_need_reset{false}; ///< 下一个有效 STAB 周期是否需要重置PID控制器。
 	bool _is_mrac_need_reset{false}; ///< 下一个有效 STAB 周期是否需要重置MRAC控制器。
-	int32_t _control_method{0}; ///< STAB 控制器选择：0=PID，1=MRAC。
+	bool _motor_output_enabled_last{false}; ///< 上一控制周期的电机允许状态，用于检测启停边沿并重置 MRAC。
+	float _last_fx_cmd{0.f}; ///< 上一 MRAC 周期实际发布给 HydroAllocator 的 Fx 命令，已包含电池补偿，单位 N。
+	float _last_fz_cmd{0.f}; ///< 上一 MRAC 周期实际发布给 HydroAllocator 的 Fz 命令，已包含电池补偿，单位 N。
+	bool _adaptive_control_enabled{true}; ///< HY_ADAPT_EN 缓存；false 时 MRAC 仅输出基准控制量且不更新自适应参数。
+	int32_t _control_method{0}; ///< STAB 控制器选择：0=PID，1=MRAC，2=串级 PID。
+	int32_t _speed_setpoint_source{0}; ///< 速度目标来源：0=HY_SPEED_SP，1=遥控器油门杆。
+	int32_t _state_source{0}; ///< 位置/速度数据源：0=动捕，1=UART 差分 GPS。
+	bool _state_source_reset_pending{false}; ///< 参数切换后等待 Run() 清空旧源坐标原点、滑窗和控制器状态。
+	int32_t _gps_de_source{0}; // 当数据源是差分GPS时，深度来源：0=深度计，1=差分GPS
+	bool _gps_de_source_reset_pending{false}; ///< 参数切换后等待 Run() 清空旧源坐标原点、滑窗和控制器状态。
 
 	// Cached PID/MRAC parameters (updated from param system in this module)
 	float _m{2.977f}; ///< 潜航器等效质量，单位 kg，由 HY_MASS 参数缓存。
@@ -262,6 +390,7 @@ private:
 	float _manual_roll_max{0.0f};  ///< roll 杆映射到 roll_body 的最大角度，单位 rad。
 	float _manual_thrust_fx_thr{0.5f}; ///< 油门杆映射到手动 Fx 指令时的归一化上限，范围 0..1。
 	float _manual_thrust_fz_thr{0.5f}; ///< pitch 杆映射到手动 Fz 指令时的归一化绝对值上限，范围 0..1。
+	float _rc_speed_setpoint_max{2.f}; ///< 油门杆最高位置对应的水平速度目标，单位 m/s。
 	float _battery_scale{1.0f}; ///< 最近一次有效的 battery_status.scale，仅用于期望力电压补偿。
 
 	DEFINE_PARAMETERS(
@@ -271,10 +400,17 @@ private:
 		// 深度目标(QGC)
 		(ParamFloat<px4::params::HY_DEPTH_SP>) _param_hy_depth_sp,
 		(ParamFloat<px4::params::HY_SPEED_SP>) _param_hy_speed_sp, ///< QGC 配置的合速度目标，单位 m/s。
+		(ParamFloat<px4::params::HY_D_SP_INC>) _param_hy_d_sp_inc, ///< aux5 深度目标偏移量，单位 m。
+		(ParamFloat<px4::params::HY_V_SP_INC>) _param_hy_v_sp_inc, ///< aux6 速度目标偏移量，单位 m/s。
+		(ParamInt<px4::params::HY_V_SP_SRC>) _param_hy_v_sp_src,
+		(ParamFloat<px4::params::HY_V_SP_MAX>) _param_hy_v_sp_max,
 		(ParamFloat<px4::params::HY_ALT_SPEED>)_param_hy_alt_speed, ///< 备用速度，单位 m/s。
-		(ParamInt<px4::params::HY_VEL_METHOD>) _param_hy_vel_method,
+		(ParamInt<px4::params::HY_STATE_SRC>) _param_hy_state_src,
+		(ParamInt<px4::params::HY_GPS_DE_SRC>) _param_hy_gps_de_src,
 		(ParamInt<px4::params::HY_CTRL_METHOD>) _param_hy_ctrl_method,
+		(ParamBool<px4::params::HY_ADAPT_EN>) _param_hy_adapt_en,
 		(ParamInt<px4::params::HY_DBG_TYPE>) _param_hy_dbg_type,
+		(ParamInt<px4::params::HY_DBG_RATE>) _param_hy_dbg_rate,
 
 		// ========= PID: longitudinal speed loop =========
 		(ParamFloat<px4::params::HY_V_PID_P>) _param_hy_v_pid_p,
@@ -290,6 +426,8 @@ private:
 		(ParamFloat<px4::params::HY_DP_PID_D>) _param_hy_dp_pid_d,
 		(ParamFloat<px4::params::HY_DP_PID_IMAX>) _param_hy_dp_pid_imax,
 		(ParamFloat<px4::params::HY_DP_PID_DB>) _param_hy_dp_pid_db,
+		(ParamFloat<px4::params::HY_DP_PID_TRIM>)
+		_param_hy_dp_pid_trim, ///< 深度 PID 独立配平输入，传入 SimplePID 前取负，单位 N。
 		(ParamFloat<px4::params::HY_DP_VEL_LIM>) _param_hy_dp_vel_lim,
 
 		// ========= PID: depth-velocity inner loop =========
@@ -300,22 +438,11 @@ private:
 		(ParamFloat<px4::params::HY_DV_PID_IMAX>) _param_hy_dv_pid_imax,
 		(ParamFloat<px4::params::HY_DV_PID_DB>) _param_hy_dv_pid_db,
 
-		(ParamFloat<px4::params::HY_KF_SIG_ACC>) _param_hy_kf_sig_acc,
-		(ParamFloat<px4::params::HY_KF_SIG_BIAS>) _param_hy_kf_sig_bias,
-		(ParamFloat<px4::params::HY_KF_SIG_LEV>) _param_hy_kf_sig_lev,
-		(ParamFloat<px4::params::HY_KF_SIG_POS>) _param_hy_kf_sig_pos,
-		(ParamFloat<px4::params::HY_KF_INIT_V>) _param_hy_kf_init_v,
-		(ParamFloat<px4::params::HY_KF_INIT_B>) _param_hy_kf_init_b,
-		(ParamFloat<px4::params::HY_KF_INIT_L>) _param_hy_kf_init_l,
-		(ParamFloat<px4::params::HY_KF_MAX_DT>) _param_hy_kf_max_dt,
-		(ParamFloat<px4::params::HY_KF_GATE>) _param_hy_kf_gate,
-		(ParamFloat<px4::params::HY_KF_GRAV_Z>) _param_hy_kf_grav_z,
-		(ParamFloat<px4::params::HY_KF_LEV_X>) _param_hy_kf_lev_x,
-		(ParamFloat<px4::params::HY_KF_LEV_Y>) _param_hy_kf_lev_y,
-		(ParamFloat<px4::params::HY_KF_LEV_Z>) _param_hy_kf_lev_z,
-
 		(ParamInt<px4::params::HY_VEL_WIN>) _param_hy_vel_win,
 		(ParamFloat<px4::params::HY_POS_JMP_GATE>) _param_hy_pos_jmp_gate,
+		(ParamFloat<px4::params::HY_MOC_LEV_X>) _param_hy_moc_lev_x,
+		(ParamFloat<px4::params::HY_MOC_LEV_Y>) _param_hy_moc_lev_y,
+		(ParamFloat<px4::params::HY_MOC_LEV_Z>) _param_hy_moc_lev_z,
 
 		// Manual stick to attitude limits
 		(ParamFloat<px4::params::HY_POS_P_MAX>) _param_hy_pos_p_max,
@@ -330,19 +457,26 @@ private:
 		// ========= MRAC: depth adaptive params =========
 		(ParamFloat<px4::params::HY_D_OMEGA>) _param_hy_d_omega,
 		(ParamFloat<px4::params::HY_D_ZETA>) _param_hy_d_zeta,
+		(ParamFloat<px4::params::HY_D_QV>) _param_hy_d_qv,
 		(ParamFloat<px4::params::HY_D_LMIN>) _param_hy_d_lmin,
+		(ParamFloat<px4::params::HY_D_LDOT_MAX>) _param_hy_d_ldot_max,
 		(ParamFloat<px4::params::HY_D_TMAX>) _param_hy_d_tmax,
+		(ParamFloat<px4::params::HY_D_TDOT_MAX>) _param_hy_d_tdot_max,
 		(ParamFloat<px4::params::HY_D_G0>) _param_hy_d_g0,
 		(ParamFloat<px4::params::HY_D_G1>) _param_hy_d_g1,
+		(ParamFloat<px4::params::HY_D_G1_INITIAL>) _param_hy_d_g1_initial,
 		(ParamFloat<px4::params::HY_D_G2>) _param_hy_d_g2,
 		(ParamFloat<px4::params::HY_D_G3>) _param_hy_d_g3,
+		(ParamFloat<px4::params::HY_D_G3_INITIAL>) _param_hy_d_g3_initial,
 		(ParamFloat<px4::params::HY_D_G4>) _param_hy_d_g4,
 		(ParamFloat<px4::params::HY_D_G5>) _param_hy_d_g5,
 
 		// ========= MRAC: speed adaptive params =========
 		(ParamFloat<px4::params::HY_V_LAMBDA>) _param_hy_v_lambda,
 		(ParamFloat<px4::params::HY_V_LMIN>) _param_hy_v_lmin,
+		(ParamFloat<px4::params::HY_V_LDOT_MAX>) _param_hy_v_ldot_max,
 		(ParamFloat<px4::params::HY_V_TMAX>) _param_hy_v_tmax,
+		(ParamFloat<px4::params::HY_V_TDOT_MAX>) _param_hy_v_tdot_max,
 		(ParamFloat<px4::params::HY_V_G0>) _param_hy_v_g0,
 		(ParamFloat<px4::params::HY_V_G1>) _param_hy_v_g1,
 		(ParamFloat<px4::params::HY_V_G2>) _param_hy_v_g2,

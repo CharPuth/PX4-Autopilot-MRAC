@@ -38,6 +38,7 @@
 using matrix::Vector3f;
 
 static constexpr float ANGULAR_UPDATE_TIMEOUT_S{0.5f}; // vehicle_angular_velocity 最大允许断更时间，单位 s。
+static constexpr uint8_t YAW_AXIS{2}; // RateControl 向量中机体系 yaw/z 轴的索引。
 
 /**
  * @brief 构造 HydroRateControl 模块并加载初始控制参数。
@@ -135,6 +136,7 @@ void HydroRateControl::Run()
 	}
 
 	perf_begin(_loop_perf);
+	const hrt_abstime now = hrt_absolute_time();
 
 	// 参数变化时刷新 PID、前馈、Trim 和物理力矩限幅参数。
 	if (_parameter_update_sub.updated()) {
@@ -146,8 +148,31 @@ void HydroRateControl::Run()
 	_vehicle_status_sub.update(&_vehicle_status);
 	const bool in_stab = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB); ///< 自稳闭环模式。
 	const bool in_manual = (_vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_MANUAL); ///< 手动模式。
+	const bool armed = (_vehicle_status.arming_state ==
+			    vehicle_status_s::ARMING_STATE_ARMED); ///< 推进器允许执行控制量的解锁状态。
 
-	if (in_stab) {
+	_manual_control_setpoint_sub.update(&_manual_control_setpoint);
+	const bool motor_output_enabled = armed && hydro_control::is_motor_output_enabled(
+			_manual_control_setpoint.valid, _manual_control_setpoint.throttle);
+
+	// 同时置正/负饱和会让 RateControl 的 yaw 误差在积分更新前归零。
+	// 让_rate_control认为已经正、负同时饱和了，因此就会把误差清零。
+	_rate_control.setPositiveSaturationFlag(YAW_AXIS, !motor_output_enabled);
+	_rate_control.setNegativeSaturationFlag(YAW_AXIS, !motor_output_enabled);
+
+	if (!motor_output_enabled) {
+		// 电机关闭时清除全部角速度积分；RateControl 仍计算 P/D/前馈供舵机分配使用。
+		_rate_control.resetIntegral();
+	}
+
+	if (!armed) {
+		// 锁定时不调用 RateControl::update()，并持续清空三轴积分。
+		_rate_control.resetIntegral();
+		_hydro_torque_setpoint.xyz[0] = 0.f;
+		_hydro_torque_setpoint.xyz[1] = 0.f;
+		_hydro_torque_setpoint.xyz[2] = 0.f;
+
+	} else if (in_stab) {
 		// STAB 使用最后一帧 hydro_rates_setpoint；没有新消息时沿用缓存，避免角速度环被设定值频率降频。
 		_rates_sp_sub.update(&_rates_sp);
 
@@ -165,7 +190,8 @@ void HydroRateControl::Run()
 			const Vector3f rates(_angular_velocity.xyz);        ///< 实际机体系角速度，单位 rad/s。
 			const Vector3f rates_sp(_rates_sp.roll, _rates_sp.pitch, _rates_sp.yaw); ///< 目标机体系角速度，单位 rad/s。
 			const Vector3f angular_accel(_angular_velocity.xyz_derivative); ///< D项使用的实际角加速度，单位 rad/s^2。
-			const Vector3f pid_output = _rate_control.update(rates, rates_sp, angular_accel, dt, false);
+			const Vector3f pid_output = _rate_control.update(rates, rates_sp, angular_accel, dt,
+						    !motor_output_enabled);
 			const Vector3f feedforward = Vector3f(_param_hy_rr_ff.get(), _param_hy_pr_ff.get(),
 							      _param_hy_yr_ff.get()).emult(rates_sp) ;
 
@@ -182,13 +208,10 @@ void HydroRateControl::Run()
 				control_u = {control_tx, control_ty, control_tz};
 			}
 
-			// 直接读取 Roll、Pitch、Yaw 三轴基础 Trim
-			// 三个参数不是在 hydro_rate_control_params.c 定义的，而是PX4全局参数，定义在 Commander。
-			// 三个参数的默认值均为 0.0，范围 [-0.5, 0.5]，在QGC中属于 Radio Calibration 参数组
-			// 可以在PX4终端查看：param show TRIM_ROLL; param show TRIM_PITCH; param show TRIM_YAW
-			control_u(0) += _param_trim_roll.get() * _param_hy_tx_lim.get();
-			control_u(1) += _param_trim_pitch.get() * _param_hy_ty_lim.get();
-			control_u(2) += _param_trim_yaw.get() * _param_hy_tz_lim.get();
+			// Hydro专用Trim为对应轴物理力矩限值的归一化比例，只影响hydro_torque_setpoint。
+			control_u(0) += _param_hy_trim_roll.get() * _param_hy_tx_lim.get();
+			control_u(1) += _param_hy_trim_pitch.get() * _param_hy_ty_lim.get();
+			control_u(2) += _param_hy_trim_yaw.get() * _param_hy_tz_lim.get();
 
 			_hydro_torque_setpoint.xyz[0] = math::constrain(control_u(0), -_param_hy_tx_lim.get(), _param_hy_tx_lim.get());
 			_hydro_torque_setpoint.xyz[1] = math::constrain(control_u(1), -_param_hy_ty_lim.get(), _param_hy_ty_lim.get());
@@ -203,15 +226,13 @@ void HydroRateControl::Run()
 		if (DEV_TIMER_TimeOut(&_angular_update_timer)) {   // 说明已经没有vehicle_angular_velocity更新了。
 
 			_rate_control.resetIntegral();
-			_hydro_torque_setpoint.xyz[0] = _param_trim_roll.get() * _param_hy_tx_lim.get();
-			_hydro_torque_setpoint.xyz[1] = _param_trim_pitch.get() * _param_hy_ty_lim.get();
-			_hydro_torque_setpoint.xyz[2] = _param_trim_yaw.get() * _param_hy_tz_lim.get();
+			_hydro_torque_setpoint.xyz[0] = _param_hy_trim_roll.get() * _param_hy_tx_lim.get();
+			_hydro_torque_setpoint.xyz[1] = _param_hy_trim_pitch.get() * _param_hy_ty_lim.get();
+			_hydro_torque_setpoint.xyz[2] = _param_hy_trim_yaw.get() * _param_hy_tz_lim.get();
 		}
 
 	} else if (in_manual) {
 		_rate_control.resetIntegral();
-
-		_manual_control_setpoint_sub.update(&_manual_control_setpoint);
 
 		_hydro_torque_setpoint.xyz[0] = math::constrain(_manual_control_setpoint.roll, -1.f, 1.f) * _param_hy_tx_lim.get();
 		_hydro_torque_setpoint.xyz[1] = math::constrain(_manual_control_setpoint.aux1, -1.f, 1.f) * _param_hy_ty_lim.get();
@@ -220,12 +241,11 @@ void HydroRateControl::Run()
 	} else {
 		// 除 STAB/MANUAL 外不允许产生期望力矩，零初始化消息会覆盖下游缓存。
 		_rate_control.resetIntegral();
-		_hydro_torque_setpoint.xyz[0] = _param_trim_roll.get() * _param_hy_tx_lim.get();
-		_hydro_torque_setpoint.xyz[1] = _param_trim_pitch.get() * _param_hy_ty_lim.get();
-		_hydro_torque_setpoint.xyz[2] = _param_trim_yaw.get() * _param_hy_tz_lim.get();
+		_hydro_torque_setpoint.xyz[0] = _param_hy_trim_roll.get() * _param_hy_tx_lim.get();
+		_hydro_torque_setpoint.xyz[1] = _param_hy_trim_pitch.get() * _param_hy_ty_lim.get();
+		_hydro_torque_setpoint.xyz[2] = _param_hy_trim_yaw.get() * _param_hy_tz_lim.get();
 	}
 
-	const hrt_abstime now = hrt_absolute_time();
 	_hydro_torque_setpoint.timestamp = now;
 	_hydro_torque_setpoint.timestamp_sample = DEV_TIMER_TimeOut(&_angular_update_timer) ? now :
 			_angular_velocity.timestamp_sample;

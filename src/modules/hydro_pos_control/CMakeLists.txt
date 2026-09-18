@@ -39,4 +39,5 @@ px4_add_module(
 		HydroPositionControl.hpp
 	DEPENDS
 		algorithm
+		geo
 	)

@@ -1,0 +1,13 @@
+timestamp,flag_armed,flag_multicopter_position_control_enabled,flag_control_manual_enabled,flag_control_auto_enabled,flag_control_offboard_enabled,flag_control_position_enabled,flag_control_velocity_enabled,flag_control_altitude_enabled,flag_control_climb_rate_enabled,flag_control_acceleration_enabled,flag_control_attitude_enabled,flag_control_rates_enabled,flag_control_allocation_enabled,flag_control_termination_enabled,source_id
+2760340920,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2760842775,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2761348979,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2761854727,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2762360732,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2762866719,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2763372786,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2763878720,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2764384721,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2764891107,1,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2765364066,0,0,1,0,0,0,0,0,0,0,1,1,1,0,0
+2765872721,0,0,1,0,0,0,0,0,0,0,1,1,1,0,0

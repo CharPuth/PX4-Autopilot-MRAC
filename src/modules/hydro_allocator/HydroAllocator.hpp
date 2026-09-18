@@ -54,6 +54,7 @@
 
 #include <drivers/drv_hrt.h>
 
+#include <lib/algorithm/HydroMotorState.hpp>
 #include <lib/matrix/matrix/math.hpp>
 
 using namespace time_literals;
@@ -143,13 +144,13 @@ private:
 		float Fx;       ///< 单侧优化目标纵向力，单位 N。
 		float Fz;       ///< 单侧优化目标垂向力，单位 N。
 	};
-	NfParams _nf_params; ///< 当前单侧非线性优化器使用的参数缓存。
+	NfParams _nf_params{}; ///< 当前单侧非线性优化器使用的参数缓存；零初始化避免首次分配前存在未定义值。
 
 	struct AutomaticAllocationInput {
 		Vector4f target{}; ///< 联合目标 [模型坐标Fx, 模型坐标Fz, roll力矩L, yaw力矩N]。
 		float theta{0.f}; ///< 当前机体俯仰角，单位 rad。
 		float v2{0.f}; ///< 水翼来流速度平方，单位 (m/s)^2。
-		float thrust_limit{0.f}; ///< 当前油门允许的单推进器推力上限，单位 N。
+		float thrust_limit{0.f}; ///< 单推进器约束上限；电机关闭时为 0，启动后为 HY_THR_MAX*HY_MAX_THRUST，单位 N。
 	};
 
 	struct AutomaticAllocationResult {
@@ -182,12 +183,13 @@ private:
 	/**
 	 * @brief 用 Levenberg-Marquardt 方法求解单侧水翼角和推进器推力。
 	 *
-	 * @usage Run() 对左右两侧分别调用；函数会原地更新 x_array。
+	 * @usage allocate_legacy() 对左右两侧分别调用；函数会原地更新 x_array，并使用上一帧解热启动。
 	 * @param x_array 输入/输出数组，x_array[0] 为 gamma(rad)，x_array[1] 为 T(N)。
 	 * @param p 单侧优化参数，包含目标力、速度平方和基准角。
+	 * @param thrust_limit 单推进器约束上限；电机关闭时为 0，启动后为 HY_THR_MAX*HY_MAX_THRUST，单位 N。
 	 * @return 二维残差向量，residual(0)=目标Fx-实际Fx，residual(1)=目标Fz-实际Fz。
 	 */
-	Vector2f optim(float x_array[2], NfParams p);
+	Vector2f optim(float x_array[2], NfParams p, float thrust_limit);
 
 	/**
 	 * @brief 执行模式0的现有控制分配方法。
@@ -257,7 +259,7 @@ private:
 	/**
 	 * @brief 计算四轴联合残差的物理归一化尺度。
 	 *
-	 * @usage allocate_joint() 每轮求解开始时调用；避免 N 与 Nm 直接混入同一个平方和。
+	 * @usage allocate_joint() 调用；避免 N 与 Nm 直接混入同一个平方和。
 	 * @param input 当前联合分配输入；函数使用当前执行器力臂和最大推力估算各轴能力。
 	 * @return [Fx,Fz,L,N] 对应的正数尺度，单位分别为 [N,N,Nm,Nm]。
 	 */
@@ -295,7 +297,7 @@ private:
 	uORB::SubscriptionCallbackWorkItem 	_hydro_torque_setpoint_sub{this, ORB_ID(hydro_torque_setpoint)}; ///< 期望力矩订阅，也是调度触发源。
 	uORB::SubscriptionCallbackWorkItem 	_hydro_thrust_setpoint_sub{this, ORB_ID(hydro_thrust_setpoint)}; ///< 期望推力订阅，也是调度触发源。
 
-	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)}; ///< 遥控器输入订阅；直通分配时生成执行器指令，正常分配时油门杆限制推进器上限。
+	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)}; ///< 遥控器输入订阅；直通模式生成执行器指令，自动模式用油门判断二值启停。
 	uORB::Subscription _vehicle_attitude_sub{ORB_ID(vehicle_attitude)}; ///< 姿态订阅，用当前 pitch 角完成期望力坐标变换。
 	uORB::Subscription _hydro_velocity_sub{ORB_ID(hydro_velocity)}; ///< hydro 速度订阅，speed_squared 作为水翼模型的 V^2。
 	uORB::Subscription _vehicle_status_sub{ORB_ID(vehicle_status)}; ///< 飞行模式订阅；只有 STAB 和 MANUAL 允许产生执行器输出。
@@ -316,6 +318,8 @@ private:
 	perf_counter_t _loop_perf; ///< Run() 执行耗时性能计数器。
 
 	hrt_abstime _last_allocation_warn{0}; ///< 上一次分配矩阵奇异告警时间，用于限频打印。
+	float _legacy_solution[2][2] {}; ///< 模式0上一帧左右单侧解 [gamma,T]，用于避免每周期从零冷启动。
+	bool _legacy_solution_valid{false}; ///< true 表示 _legacy_solution 已按当前约束投影，可作为下一帧初值。
 	Vector4f _joint_solution{}; ///< 模式1上一帧物理解 [gamma1,T1,gamma2,T2]，用于联合求解热启动。
 	bool _joint_solution_valid{false}; ///< true 表示 _joint_solution 可作为下一帧联合求解初值。
 
@@ -339,7 +343,7 @@ private:
 		int32_t hy_rt_idx[2]; ///< 左右推进器 actuator_motors 1-based 通道号。
 		int32_t hy_sv_idx[3]; ///< 左水翼、右水翼和尾翼舵机 actuator_servos 1-based 通道号。
 		float hy_vzrt_rol_r[2]; ///< 垂向力产生 roll 力矩的左右力臂。
-		float hy_vxrt_yaw_r[2]; ///< 纵向力产生 yaw 力矩的左右力臂。
+		float hy_vxrt_yaw_r[2]; ///< FRD带符号yaw力臂：索引0为左侧-y>0，索引1为右侧-y<0。(要乘以一个负号)
 	};
 
 	ParamHandles _param_handles{}; ///< 多实例 HY_* 参数句柄集合。
@@ -349,8 +353,10 @@ private:
 		(ParamInt<px4::params::HY_ALLOCATE_MODE>)
 		_param_hy_allocate_mode, ///< 分配方式：0 现有分配，1 四维联合求解，2 遥控器直接映射。
 		(ParamFloat<px4::params::HY_MAX_THRUST>) _param_hy_max_thrust, ///< 推进器最大推力，单位 N。
+		(ParamFloat<px4::params::HY_THR_MAX>) _param_hy_thr_max, ///< 单推进器最大归一化油门，范围 [0,1]。
 		(ParamFloat<px4::params::HY_WATER_RHO>)
 		_param_hy_water_rho, ///< 水密度，单位 kg/m^3，用于水翼动压计算。
+		(ParamFloat<px4::params::HY_WING_SQUARE>) _param_hy_wing_square, ///< 单个水翼的参考面积，单位 m^2。
 		(ParamFloat<px4::params::HY_WING_MAX_A>) _param_hy_wing_max_a, ///< 水翼最大偏角，单位 rad。
 		(ParamFloat<px4::params::HY_WING_LIM_A>) _param_hy_wing_lim_a, ///< 水翼偏角限幅，单位 rad。
 		(ParamFloat<px4::params::HY_WING_KL>) _param_hy_wing_kl, ///< 水翼升力系数。

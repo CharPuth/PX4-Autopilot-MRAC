@@ -117,6 +117,7 @@
 # include <uORB/topics/debug_key_value.h>
 # include <uORB/topics/debug_value.h>
 # include <uORB/topics/debug_vect.h>
+# include <uORB/topics/hydro_mocap.h>
 #endif // !CONSTRAINED_FLASH
 
 using namespace time_literals;
@@ -330,6 +331,7 @@ private:
 	uORB::Publication<debug_key_value_s>			_debug_key_value_pub{ORB_ID(debug_key_value)};
 	uORB::Publication<debug_value_s>			_debug_value_pub{ORB_ID(debug_value)};
 	uORB::Publication<debug_vect_s>				_debug_vect_pub{ORB_ID(debug_vect)};
+	uORB::Publication<hydro_mocap_s>			_hydro_mocap_pub{ORB_ID(hydro_mocap)};
 #endif // !CONSTRAINED_FLASH
 
 	// ORB publications (multi)

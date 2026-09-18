@@ -171,9 +171,6 @@ private:
 	hrt_abstime _last_run{0}; ///< 上一次姿态样本或备用调度时间戳，单位 us。
 
 	DEFINE_PARAMETERS(
-		// coordinated-turn airspeed estimate
-		(ParamFloat<px4::params::HY_AIRSPD_MAX>) _param_hy_airspd_max, ///< 最大空速，单位 m/s。
-		(ParamFloat<px4::params::HY_AIRSPD_STALL>) _param_hy_airspd_stall, ///< 失速空速，单位 m/s。
 
 		// attitude controller time constants and max rates
 		(ParamFloat<px4::params::HY_R_TC>) _param_hy_r_tc, ///< roll 姿态 P 控制时间常数，单位 s。

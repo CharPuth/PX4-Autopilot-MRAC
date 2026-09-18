@@ -16,22 +16,21 @@ control_allocator start
 fw_rate_control start
 fw_att_control start
 fw_pos_control start
-airspeed_selector start
+# airspeed_selector start
 
 #
 # Start attitude control auto-tuner
-#
-fw_autotune_attitude_control start
+# fw_autotune_attitude_control start
 
 #
 # Start Land Detector.
-#
-land_detector start fixedwing
+# land_detector start fixedwing
 
 #
 # Start Mode Control.
-#hu
 # mode_control start
+depth_estimator start
+uart start
 
 # 控制和控制分配
 hydro_pos_control start

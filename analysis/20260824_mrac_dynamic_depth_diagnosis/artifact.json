@@ -1,0 +1,2365 @@
+{
+  "surface": "report",
+  "manifest": {
+    "version": 1,
+    "surface": "report",
+    "title": "MRAC-dynamic 深度瞬态诊断",
+    "description": "速度指令 2→1 m/s 切换时的深度、MRAC 自适应和水动力分配因果链分析。",
+    "generatedAt": "2026-08-24T02:50:03Z",
+    "sources": [
+      {
+        "id": "analysis_dataset",
+        "label": "log_431 可复核分析数据集",
+        "path": "analysis/20260824_mrac_dynamic_depth_diagnosis/report_data.sqlite",
+        "query": {
+          "engine": "SQLite",
+          "language": "sql",
+          "sql": "SELECT * FROM summary_metrics ORDER BY rowid;\nSELECT * FROM event_trace ORDER BY time_s;\nSELECT * FROM adaptive_trace ORDER BY time_s;\nSELECT * FROM allocation_phases ORDER BY rowid;\nSELECT * FROM hypotheses ORDER BY rank;\nSELECT * FROM sampling ORDER BY rate_hz DESC;",
+          "description": "Reads the Python-reconstructed log_431 event, allocation, adaptive, and sampling tables used by every report widget.",
+          "executed_at": "2026-08-24T02:50:03Z",
+          "tables_used": [
+            "summary_metrics",
+            "event_trace",
+            "adaptive_trace",
+            "allocation_phases",
+            "hypotheses",
+            "sampling"
+          ],
+          "filters": [
+            "Primary closed-loop interval t=3.900 to 10.230 s",
+            "Speed target switched from 2 to 1 m/s at t=8.066 s",
+            "Depth uses NED Down-positive convention"
+          ],
+          "metric_definitions": [
+            "Depth drop is the local post-switch maximum depth minus the local pre-switch minimum depth.",
+            "Model lift share is mean modeled waterfoil upward Fz divided by mean commanded upward Fz over the first 0.55 s after the switch.",
+            "Theta-dot limit hit means the five-dimensional depth Theta derivative norm is at least 1.95 N/s while HY_D_TDOT_MAX=2 N/s."
+          ]
+        }
+      },
+      {
+        "id": "ulog_log431",
+        "label": "PX4 ULog log_431",
+        "path": "MRAC-dynamic/log_431_2026-8-19-16-40-16.ulg",
+        "query": {
+          "engine": "PyULog and pandas",
+          "language": "python",
+          "description": "Event timing, parameter change, controller outputs, mocap reconstruction, and aligned allocator evidence.",
+          "executed_at": "2026-08-24T02:50:03Z",
+          "tables_used": [
+            "vehicle_mocap_odometry",
+            "vehicle_attitude",
+            "hydro_velocity",
+            "hydro_thrust_setpoint",
+            "hydro_allocation_residual",
+            "hydro_motors",
+            "actuator_servos",
+            "debug_array"
+          ],
+          "filters": [
+            "Primary closed-loop interval t=3.900 to 10.230 s",
+            "Speed target switched from 2 to 1 m/s at t=8.066 s",
+            "Depth uses NED Down-positive convention"
+          ],
+          "metric_definitions": [
+            "Depth drop is the local post-switch maximum depth minus the local pre-switch minimum depth.",
+            "Model lift share is mean modeled waterfoil upward Fz divided by mean commanded upward Fz over the first 0.55 s after the switch.",
+            "Theta-dot limit hit means the five-dimensional depth Theta derivative norm is at least 1.95 N/s while HY_D_TDOT_MAX=2 N/s."
+          ]
+        }
+      },
+      {
+        "id": "firmware_source",
+        "label": "Hydro controller and allocator source",
+        "query": {
+          "engine": "Git source inspection",
+          "language": "cpp",
+          "description": "DepthMRAC update law, 100 Hz scheduling, debug-array field mapping, and full-immersion waterfoil allocation model.",
+          "tables_used": [
+            "src/modules/hydro_pos_control/HydroPositionControl.cpp",
+            "src/lib/algorithm/DepthMRAC.cpp",
+            "src/modules/hydro_allocator/HydroAllocator.cpp"
+          ],
+          "filters": [
+            "ULog ver_sw=7d182d32b051acb4568ca7049723ed2c9474b534",
+            "The logged firmware may include uncommitted working-tree changes not represented by ver_sw"
+          ]
+        }
+      }
+    ],
+    "cards": [
+      {
+        "id": "depth_drop",
+        "dataset": "summary_metrics",
+        "sourceId": "analysis_dataset",
+        "description": "速度切换附近由最浅点到第一深峰的位移。",
+        "metrics": [
+          {
+            "label": "下落距离",
+            "field": "depth_drop_cm",
+            "format": "number"
+          },
+          {
+            "label": "cm",
+            "field": "depth_drop_unit"
+          }
+        ]
+      },
+      {
+        "id": "drop_delay",
+        "dataset": "summary_metrics",
+        "sourceId": "analysis_dataset",
+        "description": "速度目标切换到第一深峰的时间。",
+        "metrics": [
+          {
+            "label": "到深峰时间",
+            "field": "drop_delay_s",
+            "format": "number"
+          },
+          {
+            "label": "s",
+            "field": "drop_delay_unit"
+          }
+        ]
+      },
+      {
+        "id": "lift_share",
+        "dataset": "summary_metrics",
+        "sourceId": "analysis_dataset",
+        "description": "下落窗口中，软件分配模型把多少向上 Fz 归因于水翼升力。",
+        "metrics": [
+          {
+            "label": "模型升力占比",
+            "field": "fall_model_lift_share",
+            "format": "percent"
+          },
+          {
+            "label": "最大 |Fz残差| N",
+            "field": "fall_max_abs_fz_residual_n",
+            "format": "number"
+          }
+        ]
+      },
+      {
+        "id": "adaptation_limit",
+        "dataset": "summary_metrics",
+        "sourceId": "analysis_dataset",
+        "description": "2 Hz 调试快照中深度 Theta 导数范数触及 2 N/s 上限的次数。",
+        "metrics": [
+          {
+            "label": "触限快照",
+            "field": "theta_dot_limit_hits",
+            "format": "number"
+          },
+          {
+            "label": "总快照",
+            "field": "theta_dot_active_snapshots",
+            "format": "number"
+          }
+        ]
+      },
+      {
+        "id": "sample_hold",
+        "dataset": "summary_metrics",
+        "sourceId": "analysis_dataset",
+        "description": "每帧动捕位置被 100 Hz 控制器持有的典型控制周期数。",
+        "metrics": [
+          {
+            "label": "每帧控制周期",
+            "field": "median_control_cycles_per_mocap",
+            "format": "number"
+          },
+          {
+            "label": "20 Hz 动捕",
+            "field": "mocap_rate_hz",
+            "format": "number"
+          }
+        ]
+      }
+    ],
+    "charts": [
+      {
+        "id": "depth_trace",
+        "title": "深度与目标",
+        "subtitle": "NED Down-positive；速度目标在 t=8.066 s 从 2 切换到 1 m/s",
+        "showDescription": true,
+        "intent": "trend",
+        "question": "速度目标切换前后深度的位移、时序和幅值是多少？",
+        "rationale": "20 Hz 重建深度有足够时间点显示切换附近的最浅点和第一深峰。",
+        "comparisonContext": {
+          "grain": "mocap sample",
+          "unit": "m",
+          "baseline": "HY_DEPTH_SP=0.27 m"
+        },
+        "type": "line",
+        "dataset": "event_trace",
+        "sourceId": "analysis_dataset",
+        "encodings": {
+          "x": {
+            "field": "time_s",
+            "type": "quantitative",
+            "label": "相对时间",
+            "unit": "s"
+          },
+          "y": {
+            "fields": [
+              "depth_m",
+              "depth_target_m"
+            ],
+            "type": "quantitative",
+            "label": "深度",
+            "unit": "m"
+          },
+          "tooltip": [
+            {
+              "field": "rigid_down_m",
+              "label": "刚体原点 D",
+              "unit": "m"
+            },
+            {
+              "field": "lever_down_m",
+              "label": "杆臂 D",
+              "unit": "m"
+            },
+            {
+              "field": "pitch_deg",
+              "label": "俯仰角",
+              "unit": "deg"
+            }
+          ]
+        },
+        "unit": "m",
+        "palette": {
+          "kind": "semantic",
+          "name": "blue-neutral"
+        },
+        "legend": {
+          "position": "bottom",
+          "sort": "spec"
+        },
+        "labels": {
+          "values": "none"
+        },
+        "referenceLines": [
+          {
+            "axis": "x",
+            "value": 8.066376,
+            "label": "速度目标 2→1",
+            "color": "orange",
+            "lineStyle": "dashed"
+          }
+        ],
+        "layout": "full",
+        "maxRows": 200,
+        "surface": {
+          "surface": "export",
+          "viewMode": "both"
+        }
+      },
+      {
+        "id": "speed_trace",
+        "title": "水平速度与目标",
+        "subtitle": "HY_VEL_WIN=5 的 20 Hz 滑窗重建；速度切换与深度下落重叠",
+        "showDescription": true,
+        "intent": "trend",
+        "question": "速度阶跃是否与深度下落发生在同一动力学窗口？",
+        "rationale": "速度和目标在同一单位与时间轴上，能直接显示由约 2 m/s 降至约 1 m/s 的过程。",
+        "comparisonContext": {
+          "grain": "mocap sample",
+          "unit": "m/s",
+          "baseline": "HY_SPEED_SP"
+        },
+        "type": "line",
+        "dataset": "event_trace",
+        "sourceId": "analysis_dataset",
+        "encodings": {
+          "x": {
+            "field": "time_s",
+            "type": "quantitative",
+            "label": "相对时间",
+            "unit": "s"
+          },
+          "y": {
+            "fields": [
+              "speed_m_s",
+              "speed_target_m_s"
+            ],
+            "type": "quantitative",
+            "label": "水平速度",
+            "unit": "m/s"
+          },
+          "tooltip": [
+            {
+              "field": "velocity_d_m_s",
+              "label": "垂向速度",
+              "unit": "m/s"
+            },
+            {
+              "field": "depth_m",
+              "label": "深度",
+              "unit": "m"
+            }
+          ]
+        },
+        "unit": "m/s",
+        "palette": {
+          "kind": "semantic",
+          "name": "blue-neutral"
+        },
+        "legend": {
+          "position": "bottom",
+          "sort": "spec"
+        },
+        "labels": {
+          "values": "none"
+        },
+        "referenceLines": [
+          {
+            "axis": "x",
+            "value": 8.066376,
+            "label": "速度目标 2→1",
+            "color": "orange",
+            "lineStyle": "dashed"
+          }
+        ],
+        "layout": "full",
+        "maxRows": 200,
+        "surface": {
+          "surface": "export",
+          "viewMode": "both"
+        }
+      },
+      {
+        "id": "allocation_composition",
+        "title": "分配器模型中的向上 Fz 组成",
+        "subtitle": "软件模型值，不是实测升力；阶段均值，单位 N",
+        "showDescription": true,
+        "intent": "composition",
+        "question": "速度切换前后，模型把向上 Fz 分别归因于水翼升力还是推进器？",
+        "rationale": "堆叠柱形图显示同单位可加的模型分量，避免把模型残差误当作实际力反馈。",
+        "comparisonContext": {
+          "grain": "event phase mean",
+          "unit": "N",
+          "denominator": "commanded upward Fz"
+        },
+        "type": "stackedBar",
+        "dataset": "allocation_phases",
+        "sourceId": "analysis_dataset",
+        "encodings": {
+          "x": {
+            "field": "phase",
+            "type": "ordinal",
+            "label": "事件阶段"
+          },
+          "y": {
+            "fields": [
+              "lift_upward_n",
+              "thrust_upward_n"
+            ],
+            "type": "quantitative",
+            "label": "模型向上 Fz",
+            "unit": "N"
+          },
+          "tooltip": [
+            {
+              "field": "command_upward_n",
+              "label": "向上 Fz 指令",
+              "unit": "N"
+            },
+            {
+              "field": "mean_speed_m_s",
+              "label": "平均速度",
+              "unit": "m/s"
+            },
+            {
+              "field": "max_abs_fz_residual_n",
+              "label": "最大 |Fz残差|",
+              "unit": "N"
+            }
+          ]
+        },
+        "unit": "N",
+        "palette": {
+          "kind": "categorical",
+          "name": "blue-neutral"
+        },
+        "legend": {
+          "position": "bottom",
+          "sort": "spec"
+        },
+        "labels": {
+          "values": "auto"
+        },
+        "layout": "full",
+        "maxRows": 10,
+        "surface": {
+          "surface": "export",
+          "viewMode": "both"
+        }
+      },
+      {
+        "id": "adaptive_terms",
+        "title": "深度 MRAC 的主要自适应 Fz 分量",
+        "subtitle": "2 Hz 调试快照；u|u| 项在速度切换后迅速减弱，常数项延后接替",
+        "showDescription": true,
+        "intent": "trend",
+        "question": "速度平方项和常数项如何共同改变深度 Fz 指令？",
+        "rationale": "两项都以 N 表示并直接进入同一控制律，时间序列能显示参数分解随速度阶跃的变化。",
+        "comparisonContext": {
+          "grain": "2 Hz debug_array snapshot",
+          "unit": "N",
+          "baseline": "Fz command"
+        },
+        "type": "line",
+        "dataset": "adaptive_trace",
+        "sourceId": "analysis_dataset",
+        "encodings": {
+          "x": {
+            "field": "time_s",
+            "type": "quantitative",
+            "label": "相对时间",
+            "unit": "s"
+          },
+          "y": {
+            "fields": [
+              "fz_command_n",
+              "fz_speed_squared_term_n",
+              "fz_constant_term_n"
+            ],
+            "type": "quantitative",
+            "label": "Fz",
+            "unit": "N"
+          },
+          "tooltip": [
+            {
+              "field": "theta_dot_norm_n_s",
+              "label": "Theta-dot 范数",
+              "unit": "N/s"
+            },
+            {
+              "field": "speed_m_s",
+              "label": "水平速度",
+              "unit": "m/s"
+            },
+            {
+              "field": "depth_m",
+              "label": "深度",
+              "unit": "m"
+            }
+          ]
+        },
+        "unit": "N",
+        "palette": {
+          "kind": "semantic",
+          "name": "blue-orange-neutral"
+        },
+        "legend": {
+          "position": "bottom",
+          "sort": "spec"
+        },
+        "labels": {
+          "values": "none"
+        },
+        "referenceLines": [
+          {
+            "axis": "x",
+            "value": 8.066376,
+            "label": "速度目标 2→1",
+            "color": "orange",
+            "lineStyle": "dashed"
+          }
+        ],
+        "layout": "full",
+        "maxRows": 30,
+        "surface": {
+          "surface": "export",
+          "viewMode": "both"
+        }
+      }
+    ],
+    "tables": [
+      {
+        "id": "hypothesis_assessment",
+        "title": "四个候选原因的证据评级",
+        "subtitle": "按对本次 6.60 cm 下落瞬态的解释力排序",
+        "showDescription": true,
+        "dataset": "hypotheses",
+        "defaultSort": {
+          "field": "rank",
+          "direction": "asc"
+        },
+        "density": "spacious",
+        "sourceId": "analysis_dataset",
+        "layout": "full",
+        "columns": [
+          {
+            "field": "rank",
+            "label": "顺序",
+            "format": "number"
+          },
+          {
+            "field": "hypothesis",
+            "label": "候选原因",
+            "type": "text"
+          },
+          {
+            "field": "verdict",
+            "label": "判定",
+            "type": "text"
+          },
+          {
+            "field": "confidence",
+            "label": "置信度",
+            "type": "text"
+          },
+          {
+            "field": "key_evidence",
+            "label": "关键证据",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "sampling_profile",
+        "title": "日志与采样粒度",
+        "subtitle": "主闭环区间的中位更新率和解释边界",
+        "showDescription": true,
+        "dataset": "sampling",
+        "defaultSort": {
+          "field": "rate_hz",
+          "direction": "desc"
+        },
+        "density": "spacious",
+        "sourceId": "analysis_dataset",
+        "layout": "full",
+        "columns": [
+          {
+            "field": "signal",
+            "label": "信号",
+            "type": "text"
+          },
+          {
+            "field": "rate_hz",
+            "label": "中位更新率 Hz",
+            "format": "number"
+          },
+          {
+            "field": "grain_note",
+            "label": "用途与限制",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "blocks": [
+      {
+        "id": "title",
+        "type": "markdown",
+        "body": "# MRAC-dynamic 深度瞬态诊断"
+      },
+      {
+        "id": "technical_summary",
+        "type": "markdown",
+        "body": "## 技术结论\n\n**主因不是“深度变化小，所以必须把学习率调得很大”。** 日志更支持一个耦合链：速度目标从 2 切到 1 m/s 后，速度 MRAC 立即给出约 −10.4 N 的减速 Fx；非反推分配器降低推进器推力并继续依赖水翼模型维持 Fz；与此同时，深度 MRAC 已学入的 `u|u|` 向上补偿随速度下降而快速减弱。若水翼开始出水，满浸没升力模型会进一步高估真实向上力。\n\n**直接事件证据：**切换附近深度从 0.2624 m 下落到 0.3285 m，0.490 s 内下落 6.60 cm。下落期间 Fz 指令仍约为 −15 至 −19 N，软件模型的最大 |Fz 分配残差| 只有约 0.31 N；因此不是控制器没有请求向上力，而是“模型认为可实现”与真实水动力之间存在缺口。\n\n**因果边界：**日志没有浸没率、实测舵角、RPM 或推力，不能单独证明是升力系数偏大还是浮力突减；但满浸没升力假设在下落窗口承担约 85% 的模型向上 Fz，是当前最需要优先验证的机制。"
+      },
+      {
+        "id": "headline_metrics",
+        "type": "metric-strip",
+        "cardIds": [
+          "depth_drop",
+          "drop_delay",
+          "lift_share",
+          "adaptation_limit",
+          "sample_hold"
+        ]
+      },
+      {
+        "id": "event_result",
+        "type": "markdown",
+        "sourceId": "analysis_dataset",
+        "body": "## 大幅下落与速度切换处在同一个 0.5 s 窗口\n\n最浅点出现在速度参数变化前约 12 ms，说明**最初的反向不是由新速度指令单独触发**；当时深度已经比 0.27 m 目标浅 0.76 cm，控制器本来就应开始向目标返回。真正异常的是随后 0.49 s 内继续越过目标并下落 6.60 cm。杆臂项只解释约 −0.28 cm，绝大部分是刚体原点真实下移，不是俯仰杆臂造成的假深度。"
+      },
+      {
+        "id": "depth_chart_block",
+        "type": "chart",
+        "chartId": "depth_trace"
+      },
+      {
+        "id": "speed_result",
+        "type": "markdown",
+        "sourceId": "analysis_dataset",
+        "body": "## 速度阶跃同时改变了水动力和可用执行器组合\n\n目标切换后，水平速度在约 0.55 s 内由约 2.06 m/s 降到约 1.12 m/s。Fx 指令迅速到达约 −10.4 N，但分配器中的两侧推进器推力被约束为非负，因此减速阶段至少一侧推进器在一半的 10 Hz 样本中接近 0 N。水翼指令则由约 10–15° 增至 30–38°。这会把深度保持高度集中到速度平方升力模型上。"
+      },
+      {
+        "id": "speed_chart_block",
+        "type": "chart",
+        "chartId": "speed_trace"
+      },
+      {
+        "id": "allocation_result",
+        "type": "markdown",
+        "sourceId": "analysis_dataset",
+        "body": "## 分配器把下落窗口约 85% 的向上 Fz 记在水翼升力账上\n\n按分配器公式重算，下落窗口平均约 14.4 N 的向上 Fz 来自水翼升力模型，推进器竖直分量约 2.2 N。这里的‘升力’是软件按 `0.5·rho·V²·KL·alpha` 算出的值，不是传感器测量。若水翼部分出水，实际升力可能显著小于模型，而 `hydro_allocation_residual` 仍会接近零，因为它比较的是同一模型内的目标与模型输出。"
+      },
+      {
+        "id": "allocation_chart_block",
+        "type": "chart",
+        "chartId": "allocation_composition"
+      },
+      {
+        "id": "adaptation_result",
+        "type": "markdown",
+        "sourceId": "analysis_dataset",
+        "body": "## 学习率已经过快并触限，问题是参数分解而不是学习量不足\n\n`HY_D_G3=800` 对应 `u|u|` 回归量，`HY_D_G5=1000` 对应常数项，`HY_D_TDOT_MAX=2 N/s`。13 个闭环调试快照中有 9 个 Theta 导数范数触及上限；其中 `u|u|` 参数导数是主要分量。在 t≈7.68 s，速度平方项贡献约 −9.53 N、常数项约 −10.24 N；到 t≈8.68 s，速度平方项只剩约 −2.03 N，常数项虽增至约 −12.32 N，仍没有完全接替。大 Gamma 不能解决单一速度平台下 `u²` 与常数项近共线的可辨识性，反而让切换时参数和控制量更容易撞限。"
+      },
+      {
+        "id": "adaptive_chart_block",
+        "type": "chart",
+        "chartId": "adaptive_terms"
+      },
+      {
+        "id": "hypothesis_result",
+        "type": "markdown",
+        "body": "## 四个假设中，两个是主机制、一个是放大器、一个需重写\n\n下表把‘日志直接证明’和‘机制与现象一致但缺少物理传感器’分开。最重要的修正是：浮力突减和水翼动升力丢失都发生在出水附近，但本日志无法把二者分开；按当前模型量级，动升力误差比纯静浮力变化更值得优先验证。"
+      },
+      {
+        "id": "hypothesis_table_block",
+        "type": "table",
+        "tableId": "hypothesis_assessment"
+      },
+      {
+        "id": "scope_definitions",
+        "type": "markdown",
+        "body": "## 数据范围与量定义\n\n分析对象是 log_431，ULog 时长约 12.98 s，记录器报告 No Dropouts。主闭环区间定义为 Fz/Fx 首次非零到第一次归零，即 t=3.900–10.230 s；之后的下落发生在电机/控制输出关闭后，不用于评价闭环稳态。深度使用 NED Down-positive，并按实验固件的动捕轴变换和杆臂补偿重建；速度使用 5 帧带真实采样时间戳的线性滑窗。"
+      },
+      {
+        "id": "sampling_table_block",
+        "type": "table",
+        "tableId": "sampling_profile"
+      },
+      {
+        "id": "methodology",
+        "type": "markdown",
+        "body": "## 对齐与重算方法\n\n先从 ULog 参数变更记录取得 `HY_SPEED_SP` 的切换时间，再把动捕、姿态、Hydro 速度、Fz/Fx、分配残差、Hydro 电机和最终舵机按时间对齐。深度由 `p_ned=[-z_received,-y_received,-x_received]` 与 Body-FRD 杆臂旋转重建；滑窗速度用最近 5 个动捕样本做时间戳线性拟合。分配模型按日志参数独立重算：两侧水翼升力对上游 Fz 的贡献为 `-sum(L)`，推进器分量为 `-sum(T·sin(theta+gamma))`。重算模型 Fz 与日志中的‘指令减残差’高度一致，但这只验证软件模型链路，不验证真实水动力。"
+      },
+      {
+        "id": "limitations",
+        "type": "markdown",
+        "body": "## 限制、反例与稳健性\n\n- 没有浸没率/水线、真实舵角、单电机 RPM、电流或推力，因此不能给升力偏差和浮力突变量各自定量。\n- ULog 的 `ver_sw` 是 Git 提交哈希，但实验固件显然包含该提交之外的工作区改动；字段映射同时用日志数值和当前同系列源码交叉确认。\n- 2 Hz `debug_array` 只能统计参数导数快照，不能恢复所有 100 Hz 自适应轨迹；9/13 触限是下界式证据，不是精确占空比。\n- 最浅点比速度参数切换早约 12 ms，且当时已比目标浅，因此不能把‘开始回落’完全归因于速度阶跃；结论针对的是随后异常大的 6.60 cm 下落。\n- 100 Hz 对 20 Hz 零阶保持不会自动把连续时间学习率放大 5 倍，因为每次积分 dt 仍约 10 ms；风险来自测量陈旧、相位延迟和在同一旧创新上继续演化，而不是简单重复计数。"
+      },
+      {
+        "id": "next_steps",
+        "type": "markdown",
+        "body": "## 建议的最小判别实验\n\n1. **先固定速度、保证水翼完全浸没，只开深度常数项学习。** 暂时令深度 `G3(u|u|)=0`，其余耦合项也保持 0，仅验证 G5 能否在两个固定速度平台分别维持深度；不要继续提高 G5 或 `HY_D_TDOT_MAX`。\n2. **再冻结深度自适应做一次 2→1 m/s 速度切换。** 若 6 cm 级下落仍存在，主因在分配/水动力/浮力，而不是在线参数追赶。\n3. **做分配器升力 A/B。** 在确认推进器矢量有足够垂向余量后，低风险约束试验中把分配器的升力信用显著减小；若下落明显减轻且执行器余量足够，说明原模型过度依赖水翼升力。长期方案应加入由水线和几何决定的浸没系数，而不是只改 `KL`。\n4. **分开 100 Hz 控制传播与测量驱动的参数更新。** 参考模型和输出仍可 100 Hz 运行；参数创新应记录 `mocap_new` 与测量年龄，只在新测量或有效观测器更新时积分，并用真实累计 dt 保持学习率的时间单位。\n5. **补充实测量。** 至少记录两侧舵角反馈、RPM/电流、已知水面相对深度或浸没率；没有这些量，升力误差与浮力突减永远不可辨。"
+      },
+      {
+        "id": "further_questions",
+        "type": "markdown",
+        "body": "## 仍需回答的问题\n\n- 动捕 NED 原点是否精确对应水面？水翼相对控制深度参考点的 z 几何位置和排水体积曲线是什么？\n- 速度切换实验中是否有视频能给出左右水翼出水的准确时刻与浸没比例？\n- 物理推进器是否允许反推；如果不允许，速度 MRAC 的负 Fx 下限是否应由可实现分配域约束？\n- `HY_D_G3` 的目标是补偿真实的速度平方垂向扰动，还是在吸收分配器升力模型误差？两者不应由同一个在线参数长期混合承担。"
+      }
+    ]
+  },
+  "snapshot": {
+    "version": 1,
+    "generatedAt": "2026-08-24T02:50:03Z",
+    "status": "ready",
+    "datasets": {
+      "summary_metrics": [
+        {
+          "ulog_duration_s": 12.979196,
+          "ulog_dropouts": 0,
+          "active_start_s": 3.900076,
+          "active_end_s": 10.229983,
+          "speed_switch_s": 8.066376,
+          "minimum_depth_m": 0.2624486,
+          "minimum_depth_time_s": 8.054758,
+          "deep_peak_m": 0.3284713,
+          "deep_peak_time_s": 8.556846,
+          "depth_drop_cm": 6.6023,
+          "drop_delay_s": 0.49047,
+          "precontrol_depth_noise_std_mm": 1.6457,
+          "mocap_rate_hz": 19.8271,
+          "controller_rate_hz": 100.0,
+          "median_control_cycles_per_mocap": 5.0,
+          "control_intervals_with_4_to_6_cycles_share": 0.97619,
+          "median_fz_change_within_held_mocap_n": 0.3291,
+          "theta_dot_limit_hits": 9,
+          "theta_dot_active_snapshots": 13,
+          "fall_model_lift_upward_n": 14.3753,
+          "fall_model_thrust_upward_n": 2.1748,
+          "fall_command_upward_n": 17.0865,
+          "fall_model_lift_share": 0.841322,
+          "fall_max_abs_fz_residual_n": 0.311864,
+          "depth_drop_unit": "cm",
+          "drop_delay_unit": "s"
+        }
+      ],
+      "event_trace": [
+        {
+          "time_s": 3.91775,
+          "depth_m": 0.331352,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.034325,
+          "lever_down_m": 0.297027,
+          "speed_m_s": 0.004848,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.006955,
+          "pitch_deg": -2.86831
+        },
+        {
+          "time_s": 3.96275,
+          "depth_m": 0.331412,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.034381,
+          "lever_down_m": 0.297031,
+          "speed_m_s": 0.008429,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.004535,
+          "pitch_deg": -2.87294
+        },
+        {
+          "time_s": 4.01808,
+          "depth_m": 0.331382,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.034299,
+          "lever_down_m": 0.297083,
+          "speed_m_s": 0.011215,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.002037,
+          "pitch_deg": -2.83809
+        },
+        {
+          "time_s": 4.05938,
+          "depth_m": 0.331022,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.033857,
+          "lever_down_m": 0.297165,
+          "speed_m_s": 0.020188,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.001906,
+          "pitch_deg": -2.77446
+        },
+        {
+          "time_s": 4.11086,
+          "depth_m": 0.33055,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.0333,
+          "lever_down_m": 0.29725,
+          "speed_m_s": 0.036493,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.004105,
+          "pitch_deg": -2.69995
+        },
+        {
+          "time_s": 4.16067,
+          "depth_m": 0.330694,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.032564,
+          "lever_down_m": 0.29813,
+          "speed_m_s": 0.058587,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.004598,
+          "pitch_deg": -1.92101
+        },
+        {
+          "time_s": 4.21619,
+          "depth_m": 0.329172,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.029481,
+          "lever_down_m": 0.29969,
+          "speed_m_s": 0.082317,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.009661,
+          "pitch_deg": -0.3041
+        },
+        {
+          "time_s": 4.26224,
+          "depth_m": 0.323401,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.02248,
+          "lever_down_m": 0.300921,
+          "speed_m_s": 0.128893,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.03218,
+          "pitch_deg": 1.18849
+        },
+        {
+          "time_s": 4.31262,
+          "depth_m": 0.315608,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.013641,
+          "lever_down_m": 0.301967,
+          "speed_m_s": 0.253273,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.073003,
+          "pitch_deg": 2.73487
+        },
+        {
+          "time_s": 4.36276,
+          "depth_m": 0.306904,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.004171,
+          "lever_down_m": 0.302733,
+          "speed_m_s": 0.438348,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.121622,
+          "pitch_deg": 4.13533
+        },
+        {
+          "time_s": 4.41514,
+          "depth_m": 0.298254,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.004964,
+          "lever_down_m": 0.303218,
+          "speed_m_s": 0.652187,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.157342,
+          "pitch_deg": 5.26956
+        },
+        {
+          "time_s": 4.46193,
+          "depth_m": 0.290284,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.013218,
+          "lever_down_m": 0.303502,
+          "speed_m_s": 0.828738,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.166529,
+          "pitch_deg": 6.10366
+        },
+        {
+          "time_s": 4.50238,
+          "depth_m": 0.2835,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.020134,
+          "lever_down_m": 0.303634,
+          "speed_m_s": 1.027901,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.168875,
+          "pitch_deg": 6.51105
+        },
+        {
+          "time_s": 4.56704,
+          "depth_m": 0.279146,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.024514,
+          "lever_down_m": 0.303659,
+          "speed_m_s": 1.155868,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.140265,
+          "pitch_deg": 6.50247
+        },
+        {
+          "time_s": 4.61798,
+          "depth_m": 0.277292,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.02631,
+          "lever_down_m": 0.303602,
+          "speed_m_s": 1.288012,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.10199,
+          "pitch_deg": 6.16854
+        },
+        {
+          "time_s": 4.67153,
+          "depth_m": 0.278303,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.025173,
+          "lever_down_m": 0.303476,
+          "speed_m_s": 1.383204,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.055682,
+          "pitch_deg": 5.6968
+        },
+        {
+          "time_s": 4.71138,
+          "depth_m": 0.281487,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.021885,
+          "lever_down_m": 0.303373,
+          "speed_m_s": 1.540711,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.011435,
+          "pitch_deg": 5.39615
+        },
+        {
+          "time_s": 4.76328,
+          "depth_m": 0.285573,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.017704,
+          "lever_down_m": 0.303277,
+          "speed_m_s": 1.792226,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.034431,
+          "pitch_deg": 5.14904
+        },
+        {
+          "time_s": 4.81222,
+          "depth_m": 0.289271,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.013862,
+          "lever_down_m": 0.303133,
+          "speed_m_s": 1.897672,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.064858,
+          "pitch_deg": 4.82369
+        },
+        {
+          "time_s": 4.86285,
+          "depth_m": 0.292453,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.010469,
+          "lever_down_m": 0.302922,
+          "speed_m_s": 1.943358,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.074558,
+          "pitch_deg": 4.46816
+        },
+        {
+          "time_s": 4.9155,
+          "depth_m": 0.295236,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.007449,
+          "lever_down_m": 0.302685,
+          "speed_m_s": 1.895298,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.067663,
+          "pitch_deg": 4.13537
+        },
+        {
+          "time_s": 4.96121,
+          "depth_m": 0.298138,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.004417,
+          "lever_down_m": 0.302555,
+          "speed_m_s": 1.961033,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.062278,
+          "pitch_deg": 3.86403
+        },
+        {
+          "time_s": 5.0164,
+          "depth_m": 0.301006,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.001413,
+          "lever_down_m": 0.302419,
+          "speed_m_s": 1.955359,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.057502,
+          "pitch_deg": 3.50233
+        },
+        {
+          "time_s": 5.06175,
+          "depth_m": 0.303804,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.001548,
+          "lever_down_m": 0.302255,
+          "speed_m_s": 1.986287,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.05704,
+          "pitch_deg": 3.18967
+        },
+        {
+          "time_s": 5.10798,
+          "depth_m": 0.306238,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.00415,
+          "lever_down_m": 0.302088,
+          "speed_m_s": 2.023593,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.056961,
+          "pitch_deg": 2.9599
+        },
+        {
+          "time_s": 5.15047,
+          "depth_m": 0.308138,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.006176,
+          "lever_down_m": 0.301962,
+          "speed_m_s": 2.053164,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.053722,
+          "pitch_deg": 2.78434
+        },
+        {
+          "time_s": 5.20373,
+          "depth_m": 0.309241,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.007304,
+          "lever_down_m": 0.301937,
+          "speed_m_s": 2.035456,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.044666,
+          "pitch_deg": 2.71774
+        },
+        {
+          "time_s": 5.2545,
+          "depth_m": 0.310047,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.008126,
+          "lever_down_m": 0.301921,
+          "speed_m_s": 1.910632,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.031874,
+          "pitch_deg": 2.6917
+        },
+        {
+          "time_s": 5.31423,
+          "depth_m": 0.310746,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.008826,
+          "lever_down_m": 0.30192,
+          "speed_m_s": 1.732005,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.020848,
+          "pitch_deg": 2.69066
+        },
+        {
+          "time_s": 5.35267,
+          "depth_m": 0.311005,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.009006,
+          "lever_down_m": 0.301999,
+          "speed_m_s": 1.702175,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.014131,
+          "pitch_deg": 2.78495
+        },
+        {
+          "time_s": 5.4031,
+          "depth_m": 0.311092,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.008968,
+          "lever_down_m": 0.302124,
+          "speed_m_s": 1.729203,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.009483,
+          "pitch_deg": 2.96421
+        },
+        {
+          "time_s": 5.45973,
+          "depth_m": 0.310784,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.008574,
+          "lever_down_m": 0.30221,
+          "speed_m_s": 1.68822,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.003608,
+          "pitch_deg": 3.11743
+        },
+        {
+          "time_s": 5.50159,
+          "depth_m": 0.309659,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.007365,
+          "lever_down_m": 0.302294,
+          "speed_m_s": 1.730241,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.005003,
+          "pitch_deg": 3.31842
+        },
+        {
+          "time_s": 5.5517,
+          "depth_m": 0.308285,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.005918,
+          "lever_down_m": 0.302367,
+          "speed_m_s": 1.674256,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.013623,
+          "pitch_deg": 3.47768
+        },
+        {
+          "time_s": 5.60847,
+          "depth_m": 0.30654,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.004077,
+          "lever_down_m": 0.302463,
+          "speed_m_s": 1.661867,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.023053,
+          "pitch_deg": 3.65737
+        },
+        {
+          "time_s": 5.66014,
+          "depth_m": 0.304927,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.002354,
+          "lever_down_m": 0.302574,
+          "speed_m_s": 1.660874,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.029256,
+          "pitch_deg": 3.82291
+        },
+        {
+          "time_s": 5.70719,
+          "depth_m": 0.303271,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.000605,
+          "lever_down_m": 0.302666,
+          "speed_m_s": 1.642948,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.031026,
+          "pitch_deg": 3.96861
+        },
+        {
+          "time_s": 5.75912,
+          "depth_m": 0.301239,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.001481,
+          "lever_down_m": 0.30272,
+          "speed_m_s": 1.688357,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.033766,
+          "pitch_deg": 4.0705
+        },
+        {
+          "time_s": 5.80535,
+          "depth_m": 0.299013,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.003741,
+          "lever_down_m": 0.302754,
+          "speed_m_s": 1.794255,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.038004,
+          "pitch_deg": 4.13437
+        },
+        {
+          "time_s": 5.85117,
+          "depth_m": 0.296635,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.006121,
+          "lever_down_m": 0.302756,
+          "speed_m_s": 1.88376,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.043349,
+          "pitch_deg": 4.13706
+        },
+        {
+          "time_s": 5.9051,
+          "depth_m": 0.294445,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.008273,
+          "lever_down_m": 0.302719,
+          "speed_m_s": 1.901116,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.045563,
+          "pitch_deg": 4.07785
+        },
+        {
+          "time_s": 5.95118,
+          "depth_m": 0.292586,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.010094,
+          "lever_down_m": 0.302679,
+          "speed_m_s": 1.967431,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.045164,
+          "pitch_deg": 3.98976
+        },
+        {
+          "time_s": 6.00932,
+          "depth_m": 0.291443,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.011197,
+          "lever_down_m": 0.302639,
+          "speed_m_s": 1.924348,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.037576,
+          "pitch_deg": 3.88466
+        },
+        {
+          "time_s": 6.05412,
+          "depth_m": 0.290973,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.011637,
+          "lever_down_m": 0.30261,
+          "speed_m_s": 1.963892,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.028115,
+          "pitch_deg": 3.78396
+        },
+        {
+          "time_s": 6.1078,
+          "depth_m": 0.290818,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.011754,
+          "lever_down_m": 0.302572,
+          "speed_m_s": 2.016342,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.017402,
+          "pitch_deg": 3.6811
+        },
+        {
+          "time_s": 6.15273,
+          "depth_m": 0.2906,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.011935,
+          "lever_down_m": 0.302535,
+          "speed_m_s": 2.079307,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.009264,
+          "pitch_deg": 3.60993
+        },
+        {
+          "time_s": 6.20294,
+          "depth_m": 0.290099,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.012416,
+          "lever_down_m": 0.302515,
+          "speed_m_s": 2.179599,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.006282,
+          "pitch_deg": 3.57705
+        },
+        {
+          "time_s": 6.25305,
+          "depth_m": 0.289498,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.012989,
+          "lever_down_m": 0.302486,
+          "speed_m_s": 2.169738,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.007438,
+          "pitch_deg": 3.54974
+        },
+        {
+          "time_s": 6.30623,
+          "depth_m": 0.288921,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.013518,
+          "lever_down_m": 0.302438,
+          "speed_m_s": 2.165915,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.009886,
+          "pitch_deg": 3.48268
+        },
+        {
+          "time_s": 6.35408,
+          "depth_m": 0.28834,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.014008,
+          "lever_down_m": 0.302348,
+          "speed_m_s": 2.143404,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.011262,
+          "pitch_deg": 3.32303
+        },
+        {
+          "time_s": 6.40492,
+          "depth_m": 0.288062,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.014228,
+          "lever_down_m": 0.302291,
+          "speed_m_s": 2.160365,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.01036,
+          "pitch_deg": 3.21659
+        },
+        {
+          "time_s": 6.45514,
+          "depth_m": 0.288003,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.01425,
+          "lever_down_m": 0.302253,
+          "speed_m_s": 2.180172,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.007651,
+          "pitch_deg": 3.13213
+        },
+        {
+          "time_s": 6.50799,
+          "depth_m": 0.287921,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.014338,
+          "lever_down_m": 0.302259,
+          "speed_m_s": 2.17453,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.004595,
+          "pitch_deg": 3.11995
+        },
+        {
+          "time_s": 6.55843,
+          "depth_m": 0.288021,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.014233,
+          "lever_down_m": 0.302254,
+          "speed_m_s": 2.135065,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.00152,
+          "pitch_deg": 3.09213
+        },
+        {
+          "time_s": 6.60956,
+          "depth_m": 0.288142,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.01415,
+          "lever_down_m": 0.302292,
+          "speed_m_s": 2.11622,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.000342,
+          "pitch_deg": 3.15037
+        },
+        {
+          "time_s": 6.66048,
+          "depth_m": 0.288243,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.014053,
+          "lever_down_m": 0.302296,
+          "speed_m_s": 2.0973,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.001362,
+          "pitch_deg": 3.16147
+        },
+        {
+          "time_s": 6.70496,
+          "depth_m": 0.287829,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.014478,
+          "lever_down_m": 0.302307,
+          "speed_m_s": 2.146079,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.000131,
+          "pitch_deg": 3.19636
+        },
+        {
+          "time_s": 6.75552,
+          "depth_m": 0.287176,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.01514,
+          "lever_down_m": 0.302316,
+          "speed_m_s": 2.156963,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.004041,
+          "pitch_deg": 3.24445
+        },
+        {
+          "time_s": 6.80544,
+          "depth_m": 0.286406,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.015926,
+          "lever_down_m": 0.302332,
+          "speed_m_s": 2.155205,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.009334,
+          "pitch_deg": 3.28777
+        },
+        {
+          "time_s": 6.85584,
+          "depth_m": 0.285744,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.016607,
+          "lever_down_m": 0.302351,
+          "speed_m_s": 2.126644,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.013096,
+          "pitch_deg": 3.31729
+        },
+        {
+          "time_s": 6.90672,
+          "depth_m": 0.284856,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.017538,
+          "lever_down_m": 0.302394,
+          "speed_m_s": 2.06321,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.014646,
+          "pitch_deg": 3.3762
+        },
+        {
+          "time_s": 6.9524,
+          "depth_m": 0.272806,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.029652,
+          "lever_down_m": 0.302459,
+          "speed_m_s": 2.091913,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.060337,
+          "pitch_deg": 3.46842
+        },
+        {
+          "time_s": 7.01244,
+          "depth_m": 0.282386,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.020133,
+          "lever_down_m": 0.302519,
+          "speed_m_s": 2.01325,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.038896,
+          "pitch_deg": 3.56375
+        },
+        {
+          "time_s": 7.05158,
+          "depth_m": 0.280955,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.021571,
+          "lever_down_m": 0.302526,
+          "speed_m_s": 2.051042,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.022643,
+          "pitch_deg": 3.56555
+        },
+        {
+          "time_s": 7.10891,
+          "depth_m": 0.279952,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.02255,
+          "lever_down_m": 0.302502,
+          "speed_m_s": 2.013338,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.001687,
+          "pitch_deg": 3.51935
+        },
+        {
+          "time_s": 7.15288,
+          "depth_m": 0.279394,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.023084,
+          "lever_down_m": 0.302478,
+          "speed_m_s": 2.022682,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.023126,
+          "pitch_deg": 3.47478
+        },
+        {
+          "time_s": 7.20941,
+          "depth_m": 0.279752,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.022698,
+          "lever_down_m": 0.30245,
+          "speed_m_s": 2.022615,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.013487,
+          "pitch_deg": 3.42363
+        },
+        {
+          "time_s": 7.25391,
+          "depth_m": 0.280657,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.021789,
+          "lever_down_m": 0.302446,
+          "speed_m_s": 1.976475,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.001722,
+          "pitch_deg": 3.41601
+        },
+        {
+          "time_s": 7.31049,
+          "depth_m": 0.281387,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.021037,
+          "lever_down_m": 0.302424,
+          "speed_m_s": 1.970509,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.008289,
+          "pitch_deg": 3.38041
+        },
+        {
+          "time_s": 7.35327,
+          "depth_m": 0.28191,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.020515,
+          "lever_down_m": 0.302425,
+          "speed_m_s": 1.973333,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.013235,
+          "pitch_deg": 3.39719
+        },
+        {
+          "time_s": 7.40391,
+          "depth_m": 0.28218,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.02024,
+          "lever_down_m": 0.30242,
+          "speed_m_s": 2.020869,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.0125,
+          "pitch_deg": 3.40197
+        },
+        {
+          "time_s": 7.4569,
+          "depth_m": 0.281959,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.020488,
+          "lever_down_m": 0.302446,
+          "speed_m_s": 1.972467,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": 0.006772,
+          "pitch_deg": 3.44319
+        },
+        {
+          "time_s": 7.51014,
+          "depth_m": 0.281342,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.021136,
+          "lever_down_m": 0.302478,
+          "speed_m_s": 1.955632,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.000261,
+          "pitch_deg": 3.49063
+        },
+        {
+          "time_s": 7.5603,
+          "depth_m": 0.280237,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.022279,
+          "lever_down_m": 0.302516,
+          "speed_m_s": 1.893322,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.008037,
+          "pitch_deg": 3.55253
+        },
+        {
+          "time_s": 7.60295,
+          "depth_m": 0.278774,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.023833,
+          "lever_down_m": 0.302607,
+          "speed_m_s": 1.965951,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.016788,
+          "pitch_deg": 3.71389
+        },
+        {
+          "time_s": 7.65611,
+          "depth_m": 0.276941,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.025756,
+          "lever_down_m": 0.302697,
+          "speed_m_s": 2.011914,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.025556,
+          "pitch_deg": 3.884
+        },
+        {
+          "time_s": 7.71159,
+          "depth_m": 0.274497,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.02826,
+          "lever_down_m": 0.302757,
+          "speed_m_s": 1.986823,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.03418,
+          "pitch_deg": 4.00524
+        },
+        {
+          "time_s": 7.76236,
+          "depth_m": 0.271837,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.031007,
+          "lever_down_m": 0.302844,
+          "speed_m_s": 1.937015,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.041189,
+          "pitch_deg": 4.18792
+        },
+        {
+          "time_s": 7.80773,
+          "depth_m": 0.269107,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.033795,
+          "lever_down_m": 0.302901,
+          "speed_m_s": 1.927997,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.047225,
+          "pitch_deg": 4.32318
+        },
+        {
+          "time_s": 7.85334,
+          "depth_m": 0.266864,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.036075,
+          "lever_down_m": 0.302939,
+          "speed_m_s": 2.031684,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.051972,
+          "pitch_deg": 4.43173
+        },
+        {
+          "time_s": 7.90988,
+          "depth_m": 0.264544,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.038421,
+          "lever_down_m": 0.302964,
+          "speed_m_s": 2.052365,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.050912,
+          "pitch_deg": 4.47716
+        },
+        {
+          "time_s": 7.95286,
+          "depth_m": 0.263693,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.03925,
+          "lever_down_m": 0.302943,
+          "speed_m_s": 2.080873,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.043118,
+          "pitch_deg": 4.42216
+        },
+        {
+          "time_s": 8.01344,
+          "depth_m": 0.262655,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.040208,
+          "lever_down_m": 0.302863,
+          "speed_m_s": 1.979334,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.031304,
+          "pitch_deg": 4.26214
+        },
+        {
+          "time_s": 8.05476,
+          "depth_m": 0.262449,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.040298,
+          "lever_down_m": 0.302747,
+          "speed_m_s": 2.010957,
+          "speed_target_m_s": 2.0,
+          "velocity_d_m_s": -0.021332,
+          "pitch_deg": 4.0331
+        },
+        {
+          "time_s": 8.10769,
+          "depth_m": 0.263076,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.039439,
+          "lever_down_m": 0.302515,
+          "speed_m_s": 2.06097,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.008433,
+          "pitch_deg": 3.59406
+        },
+        {
+          "time_s": 8.15846,
+          "depth_m": 0.264592,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.037555,
+          "lever_down_m": 0.302147,
+          "speed_m_s": 2.038447,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.004252,
+          "pitch_deg": 2.93417
+        },
+        {
+          "time_s": 8.20996,
+          "depth_m": 0.269774,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.031889,
+          "lever_down_m": 0.301663,
+          "speed_m_s": 2.059499,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.033441,
+          "pitch_deg": 2.17388
+        },
+        {
+          "time_s": 8.25339,
+          "depth_m": 0.27947,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.021607,
+          "lever_down_m": 0.301077,
+          "speed_m_s": 1.971943,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.080251,
+          "pitch_deg": 1.33445
+        },
+        {
+          "time_s": 8.31102,
+          "depth_m": 0.291614,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.008684,
+          "lever_down_m": 0.300298,
+          "speed_m_s": 1.827304,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.143553,
+          "pitch_deg": 0.37264
+        },
+        {
+          "time_s": 8.35552,
+          "depth_m": 0.304345,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.004908,
+          "lever_down_m": 0.299437,
+          "speed_m_s": 1.699767,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.204429,
+          "pitch_deg": -0.48251
+        },
+        {
+          "time_s": 8.40896,
+          "depth_m": 0.316697,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.017586,
+          "lever_down_m": 0.299111,
+          "speed_m_s": 1.553001,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.237187,
+          "pitch_deg": -0.85642
+        },
+        {
+          "time_s": 8.45748,
+          "depth_m": 0.3237,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.024361,
+          "lever_down_m": 0.29934,
+          "speed_m_s": 1.422247,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.22423,
+          "pitch_deg": -0.65443
+        },
+        {
+          "time_s": 8.50368,
+          "depth_m": 0.32719,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.027259,
+          "lever_down_m": 0.299931,
+          "speed_m_s": 1.324995,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.185931,
+          "pitch_deg": -0.00872
+        },
+        {
+          "time_s": 8.55685,
+          "depth_m": 0.328471,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.027939,
+          "lever_down_m": 0.300532,
+          "speed_m_s": 1.12394,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.1184,
+          "pitch_deg": 0.71379
+        },
+        {
+          "time_s": 8.61166,
+          "depth_m": 0.328339,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.027076,
+          "lever_down_m": 0.301264,
+          "speed_m_s": 0.963788,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.054647,
+          "pitch_deg": 1.676
+        },
+        {
+          "time_s": 8.66275,
+          "depth_m": 0.326439,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.024509,
+          "lever_down_m": 0.30193,
+          "speed_m_s": 0.878634,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.012384,
+          "pitch_deg": 2.66947
+        },
+        {
+          "time_s": 8.71081,
+          "depth_m": 0.323416,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.021018,
+          "lever_down_m": 0.302398,
+          "speed_m_s": 0.87283,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.018024,
+          "pitch_deg": 3.51223
+        },
+        {
+          "time_s": 8.75819,
+          "depth_m": 0.319701,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.016938,
+          "lever_down_m": 0.302762,
+          "speed_m_s": 0.928484,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.044288,
+          "pitch_deg": 4.26203
+        },
+        {
+          "time_s": 8.80927,
+          "depth_m": 0.315207,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.012114,
+          "lever_down_m": 0.303092,
+          "speed_m_s": 0.978095,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.06723,
+          "pitch_deg": 5.00896
+        },
+        {
+          "time_s": 8.85557,
+          "depth_m": 0.310945,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.007623,
+          "lever_down_m": 0.303322,
+          "speed_m_s": 1.012319,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.080984,
+          "pitch_deg": 5.63499
+        },
+        {
+          "time_s": 8.9048,
+          "depth_m": 0.307607,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.004155,
+          "lever_down_m": 0.303452,
+          "speed_m_s": 1.040694,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.083186,
+          "pitch_deg": 6.06703
+        },
+        {
+          "time_s": 8.95561,
+          "depth_m": 0.305541,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.002007,
+          "lever_down_m": 0.303534,
+          "speed_m_s": 1.064396,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.07316,
+          "pitch_deg": 6.34734
+        },
+        {
+          "time_s": 9.0126,
+          "depth_m": 0.30513,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.001538,
+          "lever_down_m": 0.303592,
+          "speed_m_s": 1.066932,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.049783,
+          "pitch_deg": 6.49151
+        },
+        {
+          "time_s": 9.05522,
+          "depth_m": 0.304679,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.001049,
+          "lever_down_m": 0.30363,
+          "speed_m_s": 1.10663,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.029591,
+          "pitch_deg": 6.58668
+        },
+        {
+          "time_s": 9.11194,
+          "depth_m": 0.304324,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.00069,
+          "lever_down_m": 0.303634,
+          "speed_m_s": 1.126277,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.014452,
+          "pitch_deg": 6.69927
+        },
+        {
+          "time_s": 9.15449,
+          "depth_m": 0.30466,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.000993,
+          "lever_down_m": 0.303667,
+          "speed_m_s": 1.189166,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.005236,
+          "pitch_deg": 6.82783
+        },
+        {
+          "time_s": 9.21061,
+          "depth_m": 0.304451,
+          "depth_target_m": 0.27,
+          "rigid_down_m": 0.000729,
+          "lever_down_m": 0.303722,
+          "speed_m_s": 1.210525,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.002786,
+          "pitch_deg": 6.9379
+        },
+        {
+          "time_s": 9.25821,
+          "depth_m": 0.303178,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.000591,
+          "lever_down_m": 0.303769,
+          "speed_m_s": 1.200474,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.005715,
+          "pitch_deg": 6.98503
+        },
+        {
+          "time_s": 9.31106,
+          "depth_m": 0.302012,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.001778,
+          "lever_down_m": 0.30379,
+          "speed_m_s": 1.218916,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.012276,
+          "pitch_deg": 6.98735
+        },
+        {
+          "time_s": 9.35556,
+          "depth_m": 0.30102,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.002757,
+          "lever_down_m": 0.303777,
+          "speed_m_s": 1.230353,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.01922,
+          "pitch_deg": 6.93957
+        },
+        {
+          "time_s": 9.40712,
+          "depth_m": 0.299516,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.004245,
+          "lever_down_m": 0.303761,
+          "speed_m_s": 1.28,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.024532,
+          "pitch_deg": 6.88658
+        },
+        {
+          "time_s": 9.45998,
+          "depth_m": 0.298383,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.005348,
+          "lever_down_m": 0.303731,
+          "speed_m_s": 1.272,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.024193,
+          "pitch_deg": 6.7675
+        },
+        {
+          "time_s": 9.51011,
+          "depth_m": 0.297602,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.006089,
+          "lever_down_m": 0.303691,
+          "speed_m_s": 1.280573,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.022786,
+          "pitch_deg": 6.57607
+        },
+        {
+          "time_s": 9.56205,
+          "depth_m": 0.297571,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.006061,
+          "lever_down_m": 0.303632,
+          "speed_m_s": 1.261723,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.017093,
+          "pitch_deg": 6.36656
+        },
+        {
+          "time_s": 9.61182,
+          "depth_m": 0.298214,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.005357,
+          "lever_down_m": 0.303571,
+          "speed_m_s": 1.280763,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.006728,
+          "pitch_deg": 6.20674
+        },
+        {
+          "time_s": 9.66153,
+          "depth_m": 0.299435,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.004078,
+          "lever_down_m": 0.303512,
+          "speed_m_s": 1.300128,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.00534,
+          "pitch_deg": 6.06804
+        },
+        {
+          "time_s": 9.81312,
+          "depth_m": 0.302739,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.000729,
+          "lever_down_m": 0.303468,
+          "speed_m_s": 1.282157,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.018138,
+          "pitch_deg": 5.9661
+        },
+        {
+          "time_s": 9.85506,
+          "depth_m": 0.302794,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.000701,
+          "lever_down_m": 0.303494,
+          "speed_m_s": 1.297899,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.019299,
+          "pitch_deg": 6.01284
+        },
+        {
+          "time_s": 9.91154,
+          "depth_m": 0.302283,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.001269,
+          "lever_down_m": 0.303552,
+          "speed_m_s": 1.277474,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.015466,
+          "pitch_deg": 6.15362
+        },
+        {
+          "time_s": 9.95381,
+          "depth_m": 0.301014,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.002579,
+          "lever_down_m": 0.303592,
+          "speed_m_s": 1.279015,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": 0.007002,
+          "pitch_deg": 6.29755
+        },
+        {
+          "time_s": 10.01175,
+          "depth_m": 0.299245,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.004381,
+          "lever_down_m": 0.303626,
+          "speed_m_s": 1.232635,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.017838,
+          "pitch_deg": 6.46837
+        },
+        {
+          "time_s": 10.05674,
+          "depth_m": 0.296942,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.006727,
+          "lever_down_m": 0.303669,
+          "speed_m_s": 1.208787,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.029117,
+          "pitch_deg": 6.66444
+        },
+        {
+          "time_s": 10.1061,
+          "depth_m": 0.294219,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.009504,
+          "lever_down_m": 0.303723,
+          "speed_m_s": 1.234527,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.040992,
+          "pitch_deg": 6.84782
+        },
+        {
+          "time_s": 10.15577,
+          "depth_m": 0.291117,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.012648,
+          "lever_down_m": 0.303765,
+          "speed_m_s": 1.21851,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.049627,
+          "pitch_deg": 6.98485
+        },
+        {
+          "time_s": 10.20938,
+          "depth_m": 0.288212,
+          "depth_target_m": 0.27,
+          "rigid_down_m": -0.015573,
+          "lever_down_m": 0.303784,
+          "speed_m_s": 1.228836,
+          "speed_target_m_s": 1.0,
+          "velocity_d_m_s": -0.056455,
+          "pitch_deg": 7.07158
+        }
+      ],
+      "adaptive_trace": [
+        {
+          "time_s": 4.14998,
+          "depth_m": 0.330609,
+          "speed_m_s": 0.03649,
+          "fz_command_n": -9.103435,
+          "fz_speed_squared_term_n": 0.0,
+          "fz_constant_term_n": -8.442256,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 4.65998,
+          "depth_m": 0.277263,
+          "speed_m_s": 1.288011,
+          "fz_command_n": -6.383324,
+          "fz_speed_squared_term_n": 0.512841,
+          "fz_constant_term_n": -7.836833,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 5.15998,
+          "depth_m": 0.306238,
+          "speed_m_s": 2.053152,
+          "fz_command_n": -11.761172,
+          "fz_speed_squared_term_n": -1.991222,
+          "fz_constant_term_n": -8.800195,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 5.66998,
+          "depth_m": 0.306552,
+          "speed_m_s": 1.660881,
+          "fz_command_n": -14.430674,
+          "fz_speed_squared_term_n": -4.318393,
+          "fz_constant_term_n": -10.011233,
+          "theta_dot_norm_n_s": 0.48171
+        },
+        {
+          "time_s": 6.16998,
+          "depth_m": 0.2906,
+          "speed_m_s": 2.079318,
+          "fz_command_n": -13.697962,
+          "fz_speed_squared_term_n": -4.025455,
+          "fz_constant_term_n": -9.601284,
+          "theta_dot_norm_n_s": 1.792479
+        },
+        {
+          "time_s": 6.66998,
+          "depth_m": 0.288146,
+          "speed_m_s": 2.097305,
+          "fz_command_n": -18.431541,
+          "fz_speed_squared_term_n": -8.24135,
+          "fz_constant_term_n": -10.040745,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 7.16998,
+          "depth_m": 0.279394,
+          "speed_m_s": 2.022679,
+          "fz_command_n": -17.952173,
+          "fz_speed_squared_term_n": -7.754381,
+          "fz_constant_term_n": -9.909009,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 7.67998,
+          "depth_m": 0.276941,
+          "speed_m_s": 2.01192,
+          "fz_command_n": -19.662373,
+          "fz_speed_squared_term_n": -9.525628,
+          "fz_constant_term_n": -10.24148,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 8.17998,
+          "depth_m": 0.264592,
+          "speed_m_s": 2.038451,
+          "fz_command_n": -14.20558,
+          "fz_speed_squared_term_n": -5.041424,
+          "fz_constant_term_n": -9.183939,
+          "theta_dot_norm_n_s": 0.0
+        },
+        {
+          "time_s": 8.67998,
+          "depth_m": 0.326542,
+          "speed_m_s": 0.878634,
+          "fz_command_n": -15.385725,
+          "fz_speed_squared_term_n": -2.029552,
+          "fz_constant_term_n": -12.321132,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 9.18001,
+          "depth_m": 0.30466,
+          "speed_m_s": 1.189169,
+          "fz_command_n": -15.114822,
+          "fz_speed_squared_term_n": -3.156169,
+          "fz_constant_term_n": -11.542812,
+          "theta_dot_norm_n_s": 1.73412
+        },
+        {
+          "time_s": 9.68998,
+          "depth_m": 0.299425,
+          "speed_m_s": 1.300133,
+          "fz_command_n": -17.064781,
+          "fz_speed_squared_term_n": -4.492371,
+          "fz_constant_term_n": -12.101451,
+          "theta_dot_norm_n_s": 2.0
+        },
+        {
+          "time_s": 10.18998,
+          "depth_m": 0.291117,
+          "speed_m_s": 1.218512,
+          "fz_command_n": -17.592154,
+          "fz_speed_squared_term_n": -4.868171,
+          "fz_constant_term_n": -13.037372,
+          "theta_dot_norm_n_s": 2.0
+        }
+      ],
+      "allocation_phases": [
+        {
+          "phase": "切换前 0.5 s",
+          "lift_upward_n": 15.6219,
+          "thrust_upward_n": 3.0388,
+          "command_upward_n": 18.3839,
+          "mean_speed_m_s": 2.0078,
+          "max_wing_angle_deg": 15.0776,
+          "minimum_motor_thrust_n": 4.1213,
+          "max_abs_fz_residual_n": 0.0002
+        },
+        {
+          "phase": "下落 0.55 s",
+          "lift_upward_n": 14.3753,
+          "thrust_upward_n": 2.1748,
+          "command_upward_n": 17.0865,
+          "mean_speed_m_s": 1.6824,
+          "max_wing_angle_deg": 38.1159,
+          "minimum_motor_thrust_n": 0.0,
+          "max_abs_fz_residual_n": 0.3119
+        },
+        {
+          "phase": "速度稳定后",
+          "lift_upward_n": 9.2151,
+          "thrust_upward_n": 5.9101,
+          "command_upward_n": 15.1244,
+          "mean_speed_m_s": 1.0038,
+          "max_wing_angle_deg": 40.0,
+          "minimum_motor_thrust_n": 3.5052,
+          "max_abs_fz_residual_n": 0.4386
+        }
+      ],
+      "hypotheses": [
+        {
+          "rank": 1,
+          "hypothesis": "分配器满浸没升力偏大，实际 Fz 不足",
+          "verdict": "强机制支持；真实偏差未直接测量",
+          "confidence": "中高",
+          "key_evidence": "下落窗口模型升力约占向上 Fz 的 84.1%，最大模型残差仅约 0.31 N；部分出水时残差不会暴露真实升力损失。"
+        },
+        {
+          "rank": 2,
+          "hypothesis": "出水导致浮力突减，常数项来不及学习",
+          "verdict": "物理上可行，但与动升力损失不可分",
+          "confidence": "中",
+          "key_evidence": "常数项在下落后才增加，且总 Theta 更新受 2 N/s 限幅；没有浸没率和排水体积，无法确认静浮力变化量。"
+        },
+        {
+          "rank": 3,
+          "hypothesis": "100 Hz 控制重复使用 20 Hz 测量",
+          "verdict": "真实放大器，不是 5 倍学习率",
+          "confidence": "高",
+          "key_evidence": "中位每帧动捕对应 5 个控制周期，97.6% 区间为 4–6 个；同一测量保持期间 Fz 中位仍变化 0.329 N。"
+        },
+        {
+          "rank": 4,
+          "hypothesis": "深度变化小，只能提高学习率",
+          "verdict": "因果表述不成立",
+          "confidence": "高",
+          "key_evidence": "G3=800、G5=1000 已使 9/13 快照触及 2 N/s 上限；问题是 u² 与常数项可辨识性差及跨工况失配，不是更新量不足。"
+        }
+      ],
+      "sampling": [
+        {
+          "signal": "HydroPositionControl / Fz 发布",
+          "rate_hz": 100.0,
+          "grain_note": "控制输出与 MRAC 内部积分周期；并非新测量周期。"
+        },
+        {
+          "signal": "hydro_allocation_residual / attitude",
+          "rate_hz": 20.1,
+          "grain_note": "模型残差与姿态；残差不是实际力传感器。"
+        },
+        {
+          "signal": "vehicle_mocap_odometry",
+          "rate_hz": 19.827,
+          "grain_note": "新的位置观测；主事件附近无动捕断流。"
+        },
+        {
+          "signal": "actuator_servos / actuator_outputs",
+          "rate_hz": 10.05,
+          "grain_note": "最终归一化舵机与 PWM 的日志抽样。"
+        },
+        {
+          "signal": "debug_array mrac_ctrl",
+          "rate_hz": 2.0,
+          "grain_note": "参数、参数导数和参考模型的低频快照。"
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "id": "analysis_dataset",
+      "label": "log_431 可复核分析数据集",
+      "path": "analysis/20260824_mrac_dynamic_depth_diagnosis/report_data.sqlite",
+      "query": {
+        "engine": "SQLite",
+        "language": "sql",
+        "sql": "SELECT * FROM summary_metrics ORDER BY rowid;\nSELECT * FROM event_trace ORDER BY time_s;\nSELECT * FROM adaptive_trace ORDER BY time_s;\nSELECT * FROM allocation_phases ORDER BY rowid;\nSELECT * FROM hypotheses ORDER BY rank;\nSELECT * FROM sampling ORDER BY rate_hz DESC;",
+        "description": "Reads the Python-reconstructed log_431 event, allocation, adaptive, and sampling tables used by every report widget.",
+        "executed_at": "2026-08-24T02:50:03Z",
+        "tables_used": [
+          "summary_metrics",
+          "event_trace",
+          "adaptive_trace",
+          "allocation_phases",
+          "hypotheses",
+          "sampling"
+        ],
+        "filters": [
+          "Primary closed-loop interval t=3.900 to 10.230 s",
+          "Speed target switched from 2 to 1 m/s at t=8.066 s",
+          "Depth uses NED Down-positive convention"
+        ],
+        "metric_definitions": [
+          "Depth drop is the local post-switch maximum depth minus the local pre-switch minimum depth.",
+          "Model lift share is mean modeled waterfoil upward Fz divided by mean commanded upward Fz over the first 0.55 s after the switch.",
+          "Theta-dot limit hit means the five-dimensional depth Theta derivative norm is at least 1.95 N/s while HY_D_TDOT_MAX=2 N/s."
+        ]
+      }
+    },
+    {
+      "id": "ulog_log431",
+      "label": "PX4 ULog log_431",
+      "path": "MRAC-dynamic/log_431_2026-8-19-16-40-16.ulg",
+      "query": {
+        "engine": "PyULog and pandas",
+        "language": "python",
+        "description": "Event timing, parameter change, controller outputs, mocap reconstruction, and aligned allocator evidence.",
+        "executed_at": "2026-08-24T02:50:03Z",
+        "tables_used": [
+          "vehicle_mocap_odometry",
+          "vehicle_attitude",
+          "hydro_velocity",
+          "hydro_thrust_setpoint",
+          "hydro_allocation_residual",
+          "hydro_motors",
+          "actuator_servos",
+          "debug_array"
+        ],
+        "filters": [
+          "Primary closed-loop interval t=3.900 to 10.230 s",
+          "Speed target switched from 2 to 1 m/s at t=8.066 s",
+          "Depth uses NED Down-positive convention"
+        ],
+        "metric_definitions": [
+          "Depth drop is the local post-switch maximum depth minus the local pre-switch minimum depth.",
+          "Model lift share is mean modeled waterfoil upward Fz divided by mean commanded upward Fz over the first 0.55 s after the switch.",
+          "Theta-dot limit hit means the five-dimensional depth Theta derivative norm is at least 1.95 N/s while HY_D_TDOT_MAX=2 N/s."
+        ]
+      }
+    },
+    {
+      "id": "firmware_source",
+      "label": "Hydro controller and allocator source",
+      "query": {
+        "engine": "Git source inspection",
+        "language": "cpp",
+        "description": "DepthMRAC update law, 100 Hz scheduling, debug-array field mapping, and full-immersion waterfoil allocation model.",
+        "tables_used": [
+          "src/modules/hydro_pos_control/HydroPositionControl.cpp",
+          "src/lib/algorithm/DepthMRAC.cpp",
+          "src/modules/hydro_allocator/HydroAllocator.cpp"
+        ],
+        "filters": [
+          "ULog ver_sw=7d182d32b051acb4568ca7049723ed2c9474b534",
+          "The logged firmware may include uncommitted working-tree changes not represented by ver_sw"
+        ]
+      }
+    }
+  ]
+}

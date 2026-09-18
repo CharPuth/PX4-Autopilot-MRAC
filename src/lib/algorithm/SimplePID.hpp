@@ -48,11 +48,24 @@ public:
 	 * @param measurement 测量值
 	 * @param params PID 参数
 	 * @param feedforward_input 前馈输入；如果不传或传 NAN，则默认使用 setpoint
+	 * @param integral_enabled 为 true 时允许更新积分；为 false 时仍更新 P、D、前馈和测量时间基准。
+	 * @param measurement_updated 为 true 表示本周期 measurement 来自新的物理样本；false 表示继续使用缓存测量。
+	 * @param measurement_timestamp 当前物理测量样本时间戳，单位 us；传 0 时回退到本机 HRT 时间。
 	 * @return 限幅后的 PID 输出；输入或运算结果非有限时安全返回 0。
-	 * @usage 按控制周期调用；dt 由 PX4 HRT 内部测量。首帧 D 项为 0。
+	 * @usage 按控制周期调用；积分使用 PX4 HRT 控制周期，微分只在新物理测量到达时按其时间戳更新。
+	 *        首帧只建立测量基准且 D 项为 0；执行器禁止输出时可冻结积分而不中断 P/D。
 	 */
 	float update(float setpoint, float measurement, const SimplePIDParams &params,
-		     float feedforward_input = NAN);
+		     float feedforward_input = NAN, bool integral_enabled = true,
+		     bool measurement_updated = true, hrt_abstime measurement_timestamp = 0);
+
+	/**
+	 * @brief 只清除积分输出，保留微分测量基准和最近控制输出。
+	 * @param 无。
+	 * @return 无。
+	 * @usage 电机禁止输出但舵机控制仍需运行时调用，避免完整 reset() 破坏 P/D 连续性。
+	 */
+	void resetIntegral() { _iout = 0.f; }
 
 	/**
 	 * @brief 清除 PID 时间基准、积分和所有输出分量。
@@ -108,6 +121,8 @@ private:
 	bool _initialized{false}; ///< 是否已建立 HRT 时间和上一次测量基准。
 	float _dt{0.f}; ///< 两次控制器运行的时间间隔，单位 s。
 	hrt_abstime _last_time_us{0}; ///< 上次运行的 HRT 时间戳，单位 us，避免 float 长时运行精度下降。
+	hrt_abstime _last_measurement_timestamp{0}; ///< 上次新物理测量的采样时间戳，单位 us，用于多速率微分。
+	hrt_abstime _last_measurement_update_time_us{0}; ///< 上次收到新物理测量时的本机HRT时间，防止断流时长期保持旧D项。
 
 	float _last_error{0.f}; ///< 最近原始误差，供调试查询。
 	float _last_measurement{0.f}; ///< 上一次有效测量，用于计算无设定值冲击的 D 项。

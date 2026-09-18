@@ -180,6 +180,7 @@ set(msg_files
 	RegisterExtComponentRequest.msg
 	RoverAckermannGuidanceStatus.msg
 	Rpm.msg
+	rtk_gps.msg
 	RtlStatus.msg
 	RtlTimeEstimate.msg
 	SatelliteInfo.msg
@@ -256,7 +257,10 @@ set(msg_files
 	DepthEstimated.msg
 	# HydroAllocateMessage.msg
 	HydroAllocationResidual.msg
+	HydroDepthMracDebug.msg
 	HydroDepthControlMessage.msg
+	HydroExperimentData.msg
+	HydroMocap.msg
 	HydroVelocity.msg
 	WaterLevel.msg
 )

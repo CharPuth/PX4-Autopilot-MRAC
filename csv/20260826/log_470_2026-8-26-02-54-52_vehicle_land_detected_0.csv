@@ -1,0 +1,9 @@
+timestamp,freefall,ground_contact,maybe_landed,landed,in_ground_effect,in_descend,has_low_throttle,vertical_movement,horizontal_movement,rotational_movement,close_to_ground_or_skipped_check,at_rest
+2760120347,0,0,0,1,0,0,0,0,0,0,0,0
+2761125310,0,0,0,1,0,0,0,0,0,0,0,0
+2762130215,0,0,0,1,0,0,0,0,0,0,0,0
+2763135134,0,0,0,1,0,0,0,0,0,0,0,0
+2763363953,0,0,0,1,0,0,0,0,0,0,0,1
+2764368921,0,0,0,1,0,0,0,0,0,0,0,1
+2765035630,0,0,0,1,0,0,0,0,0,0,0,0
+2766040480,0,0,0,1,0,0,0,0,0,0,0,0

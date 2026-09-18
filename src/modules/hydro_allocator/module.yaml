@@ -6,7 +6,8 @@ parameters:
     #电机
     HY_RT${i}_IDX:
       description:
-        short: The correspondence between hydro actuators and configuration actuators
+        short: Hydro thruster motor index
+        long: Maps the logical Hydro thruster to an actuator motor slot. Instance 0 is the physical left thruster and instance 1 is the physical right thruster, both viewed from the vehicle toward its nose.
       type: int32
       num_instances: 2
       default: 1
@@ -35,10 +36,12 @@ parameters:
     #x轴虚拟执行器
     HY_VXRT${i}_YAW_R:
       description:
-        short: YAW ratio of X-direction virtual motor
+        short: Hydro yaw arm magnitude
+        long: Absolute lateral distance from the vehicle center to the longitudinal thruster force line. Instance 0 is the physical left side and instance 1 is the physical right side. The allocator assigns FRD signs internally, so legacy negative values are accepted and treated as magnitudes.
       type: float
       num_instances: 2
       default: 0.0
+      unit: m
       decimal: 3
 
     #控制分配运行方式；飞行模式门控仍只允许 STAB 和 MANUAL 输出
@@ -53,6 +56,18 @@ parameters:
         2: Manual RC passthrough
       default: 0
 
+    #推进器归一化油门上限；用于主动制造执行器受限条件并验证分配残差补偿
+    HY_THR_MAX:
+      description:
+        short: Hydro maximum thruster throttle
+        long: Limits each thruster to this normalized throttle. Automatic allocation uses HY_THR_MAX multiplied by HY_MAX_THRUST as the single-thruster force bound while retaining the original force request, so actuator saturation remains visible in the allocation residual. Manual passthrough outputs are limited to the same value.
+      type: float
+      default: 1.0
+      min: 0.0
+      max: 1.0
+      decimal: 2
+      increment: 0.01
+
     #水翼水动力模型使用的水密度
     HY_WATER_RHO:
       description:
@@ -65,12 +80,23 @@ parameters:
       max: 2000.0
       decimal: 1
 
+    #单个翼面的参考面积
+    HY_WING_SQUARE:
+      description:
+        short: Single wing surface reference area
+        long: Reference area of one hydrofoil surface used by both the lift and drag models.
+      type: float
+      unit: m^2
+      default: 0.0105
+      min: 0.0
+      decimal: 4
+
     #单个翼面水下升力系数
     HY_WING_KL:
       description:
         short: Single wing surface underwater lift coefficient
       type: float
-      default: 0.016
+      default: 0.150
       min: 0.0
       decimal: 3
 
@@ -79,7 +105,7 @@ parameters:
       description:
         short: Single wing surface underwater drag coefficient
       type: float
-      default: 0.012
+      default: 0.12
       min: 0.0
       decimal: 3
 
@@ -109,7 +135,7 @@ parameters:
       description:
         short: Constant item in the hydrodynamic drag model of a single wing surface
       type: float
-      default: 0.002
+      default: 0.2
       min: 0.0
       decimal: 3
 

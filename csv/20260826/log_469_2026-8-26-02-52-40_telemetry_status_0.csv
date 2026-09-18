@@ -1,0 +1,11 @@
+timestamp,data_rate,rate_multiplier,tx_rate_avg,tx_error_rate_avg,tx_message_count,tx_buffer_overruns,rx_rate_avg,rx_message_count,rx_message_lost_count,rx_buffer_overruns,rx_parse_errors,rx_packet_drop_count,rx_message_lost_rate,type,mode,flow_control,forwarding,mavlink_v2,ftp,streams,heartbeat_type_antenna_tracker,heartbeat_type_gcs,heartbeat_type_onboard_controller,heartbeat_type_gimbal,heartbeat_type_adsb,heartbeat_type_camera,heartbeat_type_parachute,heartbeat_type_open_drone_id,heartbeat_component_telemetry_radio,heartbeat_component_log,heartbeat_component_osd,heartbeat_component_obstacle_avoidance,heartbeat_component_vio,heartbeat_component_pairing_manager,heartbeat_component_udp_bridge,heartbeat_component_uart_bridge,avoidance_system_healthy,open_drone_id_system_healthy,parachute_system_healthy
+2624555589,2880.0,1.0,2674.109,0.0,150030,194,1775.7521,143575,493,0,0,108,0.0034337454,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2625269839,2880.0,1.0,2674.109,0.0,150070,194,1775.7521,143603,493,0,0,108,0.003433076,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2626535522,2880.0,1.0,2313.3914,0.0,150143,194,1655.6918,143656,493,0,0,108,0.0034318094,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2627529769,2880.0,1.0,2217.8596,0.0,150200,194,1650.7085,143695,495,0,0,110,0.0034447962,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2628525510,2880.0,1.0,2217.8596,0.0,150257,194,1650.7085,143740,495,0,0,110,0.0034437177,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2629574974,2880.0,1.0,2151.853,0.0,150312,194,1829.0251,143786,498,0,0,112,0.0034634804,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2630274817,2880.0,1.0,2151.853,0.0,150355,194,1829.0251,143817,498,0,0,112,0.003462734,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2631550143,2880.0,1.0,2172.5242,0.0,150427,194,1849.0837,143875,498,0,0,112,0.0034613379,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2632569880,2880.0,1.0,2301.4194,0.0,150485,194,1917.352,143923,498,0,0,112,0.0034601835,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+2633279762,2880.0,1.0,2301.4194,0.0,150526,194,1917.352,143957,498,0,0,112,0.0034593663,0,0,1,1,1,1,43,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0

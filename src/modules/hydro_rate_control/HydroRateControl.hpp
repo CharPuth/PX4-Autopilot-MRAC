@@ -34,6 +34,7 @@
 #pragma once
 
 #include <lib/rate_control/rate_control.hpp>
+#include <lib/algorithm/HydroMotorState.hpp>
 #include <lib/algorithm/timer.h>
 #include <drivers/drv_hrt.h>
 #include <lib/mathlib/mathlib.h>
@@ -111,10 +112,10 @@ private:
 		(ParamFloat<px4::params::HY_PR_FF>) _param_hy_pr_ff,
 		(ParamFloat<px4::params::HY_YR_FF>) _param_hy_yr_ff,
 
-		// 三轴基础 Trim 使用 PX4 全局参数，不再保留未接入控制计算的空速调度参数。
-		(ParamFloat<px4::params::TRIM_ROLL>) _param_trim_roll,
-		(ParamFloat<px4::params::TRIM_PITCH>) _param_trim_pitch,
-		(ParamFloat<px4::params::TRIM_YAW>) _param_trim_yaw,
+		// Hydro专用三轴Trim，避免与固定翼控制共用PX4全局TRIM_*参数。
+		(ParamFloat<px4::params::HY_TRIM_ROLL>) _param_hy_trim_roll,
+		(ParamFloat<px4::params::HY_TRIM_PITCH>) _param_hy_trim_pitch,
+		(ParamFloat<px4::params::HY_TRIM_YAW>) _param_hy_trim_yaw,
 		(ParamFloat<px4::params::HY_RLL_TO_YAW_FF>) _param_hy_rll_to_yaw_ff,
 
 		// HydroAllocator 使用的三轴对称物理力矩绝对限值，单位 N*m。

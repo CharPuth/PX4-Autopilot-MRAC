@@ -46,9 +46,9 @@ using namespace px4::logger;
 void LoggedTopics::add_default_topics()
 {
 	// USER TOPIC START
-	add_topic("water_level", 0);
-	add_topic("diffed_visual_odometry", 0);
-	add_topic("depth_fusion");
+	// add_topic("water_level", 0);
+	// add_topic("diffed_visual_odometry", 0);
+	// add_topic("depth_fusion");
 	add_topic("depth_estimated");
 	add_topic("debug_array");
 	add_topic("debug_key_value");
@@ -58,9 +58,13 @@ void LoggedTopics::add_default_topics()
 	add_topic("hydro_rates_setpoint", 20);
 	add_topic("hydro_torque_setpoint");
 	add_topic("hydro_thrust_setpoint");
-	add_topic("hydro_velocity");
+	// add_topic("hydro_velocity");
+	add_topic("hydro_depth_mrac_debug"); // 深度MRAC调试数据按100 Hz发布频率完整记录。
+	add_topic("hydro_experiment_data"); // 论文试验数据按 100 Hz 发布频率完整记录。
+	add_topic("hydro_mocap"); // 记录 DEBUG_VECT 解出的原始 Motive x/y/z 和物理采样时间。
+	add_topic("rtk_gps"); // 记录 UART 组合的差分 GPS 经纬度、高度、NE 地速、fix 与有效性。
 	add_topic("hydro_motors", 20);
-	add_topic("hydro_allocation_residual", 50);
+	// add_topic("hydro_allocation_residual");
 
 	// USER TOPIC END
 	add_topic("action_request");

@@ -542,16 +542,6 @@ parameters:
             default: 0
     - group: Hydro
       definitions:
-        HY_ACT_OWN:
-          description:
-            short: Hydro owns final actuator outputs
-            long: |
-              When enabled, actuator_motors and actuator_servos use fresh
-              hydro_motors and hydro_servos directly instead of adding them
-              to the standard control-allocation outputs.
-          type: boolean
-          default: 0
-
         #螺旋桨启用与禁用功能
         HY_PROP_AUX:
           description:

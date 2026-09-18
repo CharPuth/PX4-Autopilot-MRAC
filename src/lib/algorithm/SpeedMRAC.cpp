@@ -7,7 +7,7 @@ using namespace matrix;
 namespace
 {
 constexpr float kEps = 1e-6f;
-constexpr float kMaxUpdateDt = 0.1f; // 标称周期为 10 ms；超过 100 ms 视为调度中断。
+constexpr float kMaxUpdateDt = 0.1f; // 控制或自适应步长超过100 ms时，本周期禁止对应状态积分。
 
 Vector<float, 5> phi_v(float u, float w, float q)
 {
@@ -35,20 +35,34 @@ Vector<float, 5> limit_norm(const Vector<float, 5> &x, float max_n)
 SpeedMRAC::SpeedMRAC() :
 	_xm(0.f),
 	_theta_hat{},
-	_vh_last(NAN)
+	_theta_dot{}
 {
 	_theta_hat.setZero();
+	_theta_hat(0) = 1.0f;
+	_theta_dot.setZero();
 }
 
-void SpeedMRAC::reset(float V, float r_v)
+void SpeedMRAC::reset(float V)
 {
 	_dt = 0.f;
 	_last_time_us = hrt_absolute_time();
 	_xm = V;
 	_theta_hat.setZero();
 	_theta_hat(0) = 1.0f;
-	_vh_last = r_v;
+	_theta_dot.setZero();
 	_is_initialized = true;
+}
+
+float SpeedMRAC::get_theta_norm() const
+{
+	// Theta 范数不包含控制效能估计 Lambda_hat，与 HY_V_TMAX 的投影对象保持一致。
+	Vector<float, 5> theta{};
+
+	for (int i = 0; i < 5; i++) {
+		theta(i) = _theta_hat(i + 1);
+	}
+
+	return theta.norm();
 }
 
 float SpeedMRAC::compute_baseline(float V, float r_v, float m, const AdpParams &adp) const
@@ -66,16 +80,19 @@ float SpeedMRAC::compute_baseline(float V, float r_v, float m, const AdpParams &
 
 float SpeedMRAC::update(float u, float w, float q, float Fb, float r_v,
 			float m, const AdpParams &adp,
-			float Fx_min, float Fx_max, float Delta_Fx)
+			float Fx_min, float Fx_max, float Fx_cmd_prev, float Delta_Fx, float adaptation_dt)
 {
 	if (!_is_initialized) {
-		const float V = sqrtf(u * u + w * w);
-		reset(V, r_v);
+		const float V = u;
+		reset(V);
 		return 0;
 	}
 
-	const float V = sqrtf(u * u + w * w);
+	const float V = u;
 	_dt = DWT_GetDeltaT(&_last_time_us);
+	const float control_dt = (PX4_ISFINITE(_dt) && (_dt > 0.f) && (_dt <= kMaxUpdateDt)) ? _dt : 0.f;
+	const float valid_adaptation_dt = (PX4_ISFINITE(adaptation_dt) && (adaptation_dt > 0.f)
+					   && (adaptation_dt <= kMaxUpdateDt)) ? adaptation_dt : 0.f;
 
 	const float safe_m = (PX4_ISFINITE(m) && m > kEps) ? m : 1.0f;
 	const float safe_lambda = (adp.lambda > kEps) ? adp.lambda : 1.0f;
@@ -86,47 +103,40 @@ float SpeedMRAC::update(float u, float w, float q, float Fb, float r_v,
 
 	const float P = 1.0f / (2.0f * safe_lambda);
 
-	if (PX4_ISFINITE(_vh_last) && (fabsf(r_v - _vh_last) > 1e-6f)) {
-		reset(V, r_v);
-	}
-
-	_vh_last = r_v;
-
+	const bool adaptive_control_enabled = adp.v_adaptive_enable > 0.5f;
+	const float Lambda_min = math::max(adp.v_Lambda_min, kEps);
+	const float Lambda_max = (adp.v_Lambda_max > Lambda_min) ? adp.v_Lambda_max : Lambda_min;
 	const float Lambda_hat = math::max(_theta_hat(0), adp.v_Lambda_min);
+	// 基准模式使用标称控制效能 1，确保自适应参数不影响控制输出或参考模型。
+	const float effective_lambda = adaptive_control_enabled ? Lambda_hat : 1.f;
 
 	const Vector<float, 5> phi_vec = phi_v(u, w, q);
-	float dot_theta_phi = 0.0f;
-
-	for (int i = 0; i < 5; i++) {
-		dot_theta_phi += _theta_hat(i + 1) * phi_vec(i);
-	}
-
-	float Fx_cmd_uncapped = (1.0f / Lambda_hat) * Fb - (1.0f / Lambda_hat) * dot_theta_phi;
-	float Fx_cmd = math::constrain(Fx_cmd_uncapped, Fx_min, Fx_max);
-
 	const float e_m = V - _xm;
-	float xm_dot = Am * _xm + Bm * r_v - B * Lambda_hat * Delta_Fx;
-	float xm_next = _xm + xm_dot * _dt;
+	const float safe_delta_fx = PX4_ISFINITE(Delta_Fx) ? Delta_Fx : 0.f;
+	// PCH 误差方程中 Lambda 的回归量必须是与残差配对的上一周期有效力，而不是尚未执行的新命令。
+	const float Fx_effective_prev = (PX4_ISFINITE(Fx_cmd_prev) && PX4_ISFINITE(Delta_Fx)) ?
+					Fx_cmd_prev - Delta_Fx : 0.f;
+	float xm_dot = Am * _xm + Bm * r_v - B * effective_lambda * safe_delta_fx;
+	float xm_next = _xm + xm_dot * control_dt;
 
 	_xm = xm_next;
 
-	const float Lambda_min = math::max(adp.v_Lambda_min, kEps);
-	const float Lambda_max = (adp.v_Lambda_max > Lambda_min) ? adp.v_Lambda_max : Lambda_min;
 	const float err_norm = fabsf(e_m);
 	const bool freeze_on_large = adp.freeze_adaptation_on_large_residual > 0.5f &&
-				     (fabsf(Delta_Fx) > adp.v_large_residual_threshold);
+				     (fabsf(safe_delta_fx) > adp.v_large_residual_threshold);
 
-	bool adaptive_enable = (adp.v_adaptive_enable > 0.5f) &&
-			       (err_norm > adp.v_err_deadzone) &&
-			       (!freeze_on_large);
+	const bool adaptation_update_enabled = adaptive_control_enabled
+					       && (err_norm > adp.v_err_deadzone)
+					       && !freeze_on_large
+					       && (valid_adaptation_dt > 0.f);
 
 	Vector<float, 6> theta_dot{};
 	theta_dot.setZero();
 
-	if (adaptive_enable && _dt > 0.f) {
+	if (adaptation_update_enabled) {
 		const float error_term = B * P * e_m;
 		Vector<float, 6> phi_a{};
-		phi_a(0) = Fx_cmd;
+		phi_a(0) = Fx_effective_prev;
 
 		for (int i = 0; i < 5; i++) {
 			phi_a(i + 1) = phi_vec(i);
@@ -198,7 +208,17 @@ float SpeedMRAC::update(float u, float w, float q, float Fb, float r_v,
 		}
 	}
 
-	_theta_hat = _theta_hat + theta_dot * _dt;
+	if (valid_adaptation_dt > 0.f) {
+		// 只在有效物理样本周期刷新遥测缓存，避免2 Hz调试消息因采样相位只读到100 Hz空周期的零值。
+		_theta_dot = theta_dot;
+
+	} else if (PX4_ISFINITE(adaptation_dt) && (adaptation_dt > 0.f)) {
+		// 明确收到但拒绝了过大时间步时发布零，不能继续显示上一次导数。
+		_theta_dot.setZero();
+	}
+
+	// 参数只使用本周期局部导数积分；遥测缓存是否保持不影响控制器状态。
+	_theta_hat = _theta_hat + theta_dot * valid_adaptation_dt;
 	_theta_hat(0) = math::constrain(_theta_hat(0), Lambda_min, Lambda_max);
 
 	Vector<float, 5> theta_tail{};
@@ -212,6 +232,20 @@ float SpeedMRAC::update(float u, float w, float q, float Fb, float r_v,
 	for (int i = 0; i < 5; i++) {
 		_theta_hat(i + 1) = theta_tail(i);
 	}
+
+	// 本周期命令在参数积分和投影之后生成，避免再多延迟一个控制周期。
+	const float Lambda_for_command = math::max(_theta_hat(0), Lambda_min);
+	float dot_theta_phi = 0.0f;
+
+	if (adaptive_control_enabled) {
+		for (int i = 0; i < 5; i++) {
+			dot_theta_phi += _theta_hat(i + 1) * phi_vec(i);
+		}
+	}
+
+	const float Fx_cmd_uncapped = adaptive_control_enabled ?
+				      (Fb - dot_theta_phi) / Lambda_for_command : Fb;
+	const float Fx_cmd = math::constrain(Fx_cmd_uncapped, Fx_min, Fx_max);
 
 	return Fx_cmd;
 }

@@ -223,7 +223,49 @@ PARAM_DEFINE_FLOAT(HY_PR_FF, 0.5f);
  * @increment 0.05
  * @group Hydro Rate Control
  */
-PARAM_DEFINE_FLOAT(HY_YR_FF, 0.3f);
+PARAM_DEFINE_FLOAT(HY_YR_FF, 2.f);
+
+/**
+ * Hydro roll torque trim
+ *
+ * Constant roll torque bias. The normalized value is multiplied by
+ * HY_RT_TX_LIM and added after the Hydro roll PID and feedforward terms.
+ *
+ * @min -0.5
+ * @max 0.5
+ * @decimal 2
+ * @increment 0.01
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_TRIM_ROLL, 0.0f);
+
+/**
+ * Hydro pitch torque trim
+ *
+ * Constant pitch torque bias. The normalized value is multiplied by
+ * HY_RT_TY_LIM and added after the Hydro pitch PID and feedforward terms.
+ *
+ * @min -0.5
+ * @max 0.5
+ * @decimal 2
+ * @increment 0.01
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_TRIM_PITCH, 0.0f);
+
+/**
+ * Hydro yaw torque trim
+ *
+ * Constant yaw torque bias. The normalized value is multiplied by
+ * HY_RT_TZ_LIM and added after the Hydro yaw PID and feedforward terms.
+ *
+ * @min -0.5
+ * @max 0.5
+ * @decimal 2
+ * @increment 0.01
+ * @group Hydro Rate Control
+ */
+PARAM_DEFINE_FLOAT(HY_TRIM_YAW, 0.0f);
 
 /**
  * Roll control to yaw control feedforward gain.
@@ -251,7 +293,7 @@ PARAM_DEFINE_FLOAT(HY_RLL_TO_YAW_FF, 0.0f);
  * @decimal 3
  * @group Hydro Rate Control
  */
-PARAM_DEFINE_FLOAT(HY_RT_TX_LIM, 5.0f);
+PARAM_DEFINE_FLOAT(HY_RT_TX_LIM, 2.5f);
 
 /**
  * Hydro torque Y absolute limit
@@ -279,4 +321,4 @@ PARAM_DEFINE_FLOAT(HY_RT_TY_LIM, 1.0f);
  * @decimal 3
  * @group Hydro Rate Control
  */
-PARAM_DEFINE_FLOAT(HY_RT_TZ_LIM, 5.0f);
+PARAM_DEFINE_FLOAT(HY_RT_TZ_LIM, 2.5f);

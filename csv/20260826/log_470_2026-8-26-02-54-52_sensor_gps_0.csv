@@ -1,0 +1,6 @@
+timestamp,timestamp_sample,latitude_deg,longitude_deg,altitude_msl_m,altitude_ellipsoid_m,time_utc_usec,device_id,s_variance_m_s,c_variance_rad,eph,epv,hdop,vdop,noise_per_ms,jamming_indicator,vel_m_s,vel_n_m_s,vel_e_m_s,vel_d_m_s,cog_rad,timestamp_time_relative,heading,heading_offset,heading_accuracy,rtcm_injection_rate,automatic_gain_control,fix_type,jamming_state,spoofing_state,vel_ned_valid,satellites_used,selected_rtcm_instance,rtcm_crc_failed,rtcm_msg_used
+2761335709,0,0.0,0.0,-17.0,0.0,0,10813445,372.022,3.1415925,4294967.5,3796770.0,99.99,99.99,81,5,0.0,0.0,0.0,0.0,0.0,0,nan,0.0,0.0,0.0,0,0,0,1,0,0,0,0,0
+2762344004,0,0.0,0.0,-17.0,0.0,0,10813445,372.08902,3.1415925,4294967.5,3796820.0,99.99,99.99,80,5,0.0,0.0,0.0,0.0,0.0,0,nan,0.0,0.0,0.0,0,0,0,1,0,0,0,0,0
+2763339704,0,0.0,0.0,-17.0,0.0,0,10813445,372.156,3.1415925,4294967.5,3796869.8,99.99,99.99,80,6,0.0,0.0,0.0,0.0,0.0,0,nan,0.0,0.0,0.0,0,0,0,1,0,0,0,0,0
+2764335702,0,0.0,0.0,-17.0,0.0,0,10813445,372.22302,3.1415925,4294967.5,3796920.2,99.99,99.99,80,9,0.0,0.0,0.0,0.0,0.0,0,nan,0.0,0.0,0.0,0,0,0,1,0,0,0,0,0
+2765340715,0,0.0,0.0,-17.0,0.0,0,10813445,372.29,3.1415925,4294967.5,3796970.2,99.99,99.99,80,6,0.0,0.0,0.0,0.0,0.0,0,nan,0.0,0.0,0.0,0,0,0,1,0,0,0,0,0

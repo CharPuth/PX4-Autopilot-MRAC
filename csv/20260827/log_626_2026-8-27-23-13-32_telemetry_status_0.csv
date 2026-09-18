@@ -1,0 +1,11 @@
+timestamp,data_rate,rate_multiplier,tx_rate_avg,tx_error_rate_avg,tx_message_count,tx_buffer_overruns,rx_rate_avg,rx_message_count,rx_message_lost_count,rx_buffer_overruns,rx_parse_errors,rx_packet_drop_count,rx_message_lost_rate,type,mode,flow_control,forwarding,mavlink_v2,ftp,streams,heartbeat_type_antenna_tracker,heartbeat_type_gcs,heartbeat_type_onboard_controller,heartbeat_type_gimbal,heartbeat_type_adsb,heartbeat_type_camera,heartbeat_type_parachute,heartbeat_type_open_drone_id,heartbeat_component_telemetry_radio,heartbeat_component_log,heartbeat_component_osd,heartbeat_component_obstacle_avoidance,heartbeat_component_vio,heartbeat_component_pairing_manager,heartbeat_component_udp_bridge,heartbeat_component_uart_bridge,avoidance_system_healthy,open_drone_id_system_healthy,parachute_system_healthy
+1868063788,2880.0,1.0,2315.4229,0.0,104528,0,3220.8955,117227,2858,0,0,470,0.024380049,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1868648820,2880.0,1.0,2636.8105,0.0,104566,0,3125.367,117269,2858,0,0,470,0.024371317,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1870068793,2880.0,1.0,2334.333,0.0,104641,0,3205.9766,117374,2858,0,0,470,0.024349514,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1870638757,2880.0,1.0,2261.6917,0.0,104680,0,3236.816,117415,2858,0,0,470,0.024341013,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1872053765,2880.0,1.0,2438.5732,0.0,104752,0,3147.9583,117518,2858,0,0,470,0.024319679,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1873083887,2880.0,1.0,2248.9485,0.0,104812,0,3279.8826,117594,2858,0,0,470,0.024303962,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1873668795,2880.0,1.0,2395.027,0.0,104848,0,3188.0627,117635,2858,0,0,470,0.02429549,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1875108803,2880.0,1.0,2246.7861,0.0,104925,0,3212.9639,117741,2858,0,0,470,0.024273617,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1875683782,2880.0,1.0,2395.921,0.0,104959,0,3216.8938,117782,2858,0,0,470,0.024265168,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+1877125049,2880.0,1.0,2254.8162,0.0,105039,0,3213.0635,117887,2858,0,0,470,0.024243556,0,0,1,1,1,1,41,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0

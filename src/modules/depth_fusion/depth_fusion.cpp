@@ -5,7 +5,7 @@ using namespace matrix;
 using math::constrain;
 using math::radians;
 
-DepthFusion::DepthFusion():ModuleParams(nullptr),//初始化基类ModuleParams，用于管理模块参数
+DepthFusion::DepthFusion(): ModuleParams(nullptr), //初始化基类ModuleParams，用于管理模块参数
 	ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::nav_and_controllers),
 	_loop_perf(perf_alloc(PC_ELAPSED, MODULE_NAME": cycle"))
 {
@@ -38,31 +38,33 @@ void DepthFusion::Run()
 	vehicle_attitude_s attitude;
 	_vehicle_attitude_sub.update(&attitude);
 
-	float depth1=vehicle_air_data.baro_alt_meter;
+	float depth1 = vehicle_air_data.baro_alt_meter;
 	kf1.predict();
 	kf1.update(depth1);
 
-	float depth2=adc_report.depth;
+	float depth2 = adc_report.depth;
 	kf2.predict();
 	kf2.update(depth2);
 
-	double d1,d2;
-	kf1.getState(d1,d2);
-	double d3,d4;
-	kf2.getState(d3,d4);
+	double d1, d2;
+	kf1.getState(d1, d2);
+	double d3, d4;
+	kf2.getState(d3, d4);
 
-	depth_fusion_s out={};
-	out.timestamp=hrt_absolute_time();
-	if(d3<10.5){
-		out.fudepth=d1*0.7+d3*0.3;
+	depth_fusion_s out = {};
+	out.timestamp = hrt_absolute_time();
+
+	if (d3 < 10.5) {
+		out.fudepth = d1 * 0.7 + d3 * 0.3;
+
+	} else {
+		out.fudepth = d1;
 	}
-	else{
-		out.fudepth=d1;
-	}
-	out.depth1=d1;
-	out.depth2=d3;
-	out.depth1_or=depth1;
-	out.depth2_or=depth2;
+
+	out.depth1 = d1;
+	out.depth2 = d3;
+	out.depth1_or = depth1;
+	out.depth2_or = depth2;
 	_depth_fusion_pub.publish(out);
 }
 /*void DepthFusion::Fusion(hrt_abstime now)
@@ -102,15 +104,15 @@ void DepthFusion::Run()
 
 float DepthFusion::QtoEuler(float q[4])
 {
-	float q0=q[0];
-	float q1=q[1];
-	float q2=q[2];
-	float q3=q[3];
+	float q0 = q[0];
+	float q1 = q[1];
+	float q2 = q[2];
+	float q3 = q[3];
 	//float roll=atan((2*(q0*q1+q2*q3))/(1-2*(pow(q1,2)+pow(q2,2))));
 	//float roll = atan2(2 * (q0 * q1 + q2 * q3), 1 - 2 * (pow(q1, 2) + pow(q2, 2)));
-	float pitch = asin(2*(q0*q2-q3*q1));
+	float pitch = asin(2 * (q0 * q2 - q3 * q1));
 	//float yaw =atan2(2*(q0 * q3 + q2 * q1),1-2*(pow(q2,2)+pow(q3,2)));
-	float depth_real_theta=cos(pitch);
+	float depth_real_theta = cos(pitch);
 	return depth_real_theta;
 
 }
