@@ -105,6 +105,8 @@ private:
 	};
 
 	float _depth_estimated{0};
+	hrt_abstime _timestamp_sample{0}; ///< 最后真正接受并更新深度估计的物理采样时刻，单位 us；拒绝原始值不能刷新。
+	hrt_abstime _last_pressure_sample_timestamp{0}; ///< 最近处理过的压力物理样本时刻，单位 us；被拒绝的样本也只能进入中值窗口一次。
 
 	MedianFilter<float, 15> _medfilter_depth_pr;
 
@@ -115,6 +117,12 @@ private:
 	bool get_depth_raw_data_pr(DepthRawData& raw_data);
 	bool get_depth_raw_data_lv(DepthRawData& raw_data);
 
+	/**
+	 * @brief 功能：校验压力深度测量并更新估计，分别发布原始测量时间和有效估计时间。
+	 * @param raw_data 输入的压力深度及其物理采样时刻，深度单位 m。
+	 * @return 无；通过 depth_estimated 发布估计值及诊断数据。
+	 * @usage Run() 收到压力样本时调用；拒绝值、重复值和非法时间戳不得延长有效估计的寿命。
+	 */
 	void update_depth_pr(DepthRawData raw_data);
 	void update_depth_lv(DepthRawData raw_data);
 

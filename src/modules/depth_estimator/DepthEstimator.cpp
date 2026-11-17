@@ -174,21 +174,40 @@ bool DepthEstimator::get_depth_raw_data_lv(DepthRawData& raw_data)
 	return false;
 }
 
+/**
+ * @brief 功能：用通过校验的新压力深度更新估计，并保留最后有效测量的物理时间。
+ * @param raw_data 输入的原始深度（m）及物理采样时间（us）。
+ * @return 无；估计值和原始测量诊断通过 depth_estimated 发布。
+ * @usage Run() 处理压力样本时调用；被拒绝的测量只更新诊断，不刷新估计时间。
+ */
 void DepthEstimator::update_depth_pr(DepthRawData raw_data)
 {
-	depth_estimated_s de;
+	depth_estimated_s de{};
+	const hrt_abstime now = hrt_absolute_time();
+	const float depth_origin = raw_data.depth_origin;
+	const float maxd = _param_hy_de_pr_maxd.get();
+	const float gain = _param_hy_de_pr_k.get();
+	const bool new_sample = raw_data.timestamp_sample != 0 && raw_data.timestamp_sample <= now
+				&& raw_data.timestamp_sample > _last_pressure_sample_timestamp;
 
-	float med = _medfilter_depth_pr.apply(raw_data.depth_origin);
-	float maxd = _param_hy_de_pr_maxd.get();
-	float depth_origin = raw_data.depth_origin;
-
-	if(isInRange(depth_origin - med, -maxd, maxd))
-	{
-		_depth_estimated += _param_hy_de_pr_k.get()*(depth_origin - _depth_estimated);
-		de.depth_invalid_pr = NAN;
+	if (new_sample) {
+		_last_pressure_sample_timestamp = raw_data.timestamp_sample;
 	}
-	else
-	{
+
+	// 非有限值不能进入中值窗口，否则一个 NaN 就可能污染后续多个有效样本的判断。
+	const float med = new_sample && PX4_ISFINITE(depth_origin) ? _medfilter_depth_pr.apply(depth_origin) :
+			  _medfilter_depth_pr.median();
+	const float candidate_depth = _depth_estimated + gain * (depth_origin - _depth_estimated);
+	const bool sample_accepted = new_sample && PX4_ISFINITE(depth_origin) && PX4_ISFINITE(med)
+				     && PX4_ISFINITE(maxd) && maxd > 0.f && PX4_ISFINITE(gain) && gain >= 0.f && gain <= 1.f
+				     && isInRange(depth_origin - med, -maxd, maxd) && PX4_ISFINITE(candidate_depth);
+
+	if (sample_accepted) {
+		_depth_estimated = candidate_depth;
+		_timestamp_sample = raw_data.timestamp_sample;
+		de.depth_invalid_pr = NAN;
+
+	} else {
 		de.depth_invalid_pr = depth_origin;
 	}
 
@@ -197,7 +216,8 @@ void DepthEstimator::update_depth_pr(DepthRawData raw_data)
 	de.timestamp_sample_pr = raw_data.timestamp_sample;
 	de.timestamp_sample_lv = 0;
 
-	de.depth_estimated = _depth_estimated;
+	de.timestamp_sample = _timestamp_sample;
+	de.depth_estimated = (_timestamp_sample != 0) ? _depth_estimated : NAN;
 
 	de.depth_origin_pr = depth_origin;
 	de.depth_origin_lv = NAN;
@@ -206,7 +226,7 @@ void DepthEstimator::update_depth_pr(DepthRawData raw_data)
 
 	de.depth_invalid_lv = NAN;
 
-	de.timestamp = hrt_absolute_time();
+	de.timestamp = now;
 
 	_depth_estimated_pub.publish(de);
 }

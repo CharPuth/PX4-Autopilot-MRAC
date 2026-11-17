@@ -120,6 +120,9 @@ PARAM_DEFINE_INT32(HY_STATE_SRC, 0);
  * UART differential GPS uses altitude_msl_m and defines Down=0 from the first
  * valid GPS altitude after selecting the source. The two choices are admitted
  * and timed independently from the RTK horizontal state.
+ * When the selected horizontal source (GPS or mocap) times out, selecting the
+ * depth estimator also enables direct depth PID fallback with fresh depth data,
+ * regardless of HY_STATE_SRC. Normal mocap control continues to use mocap depth.
  *
  * @value 0 depth estimator
  * @value 1 UART differential GPS

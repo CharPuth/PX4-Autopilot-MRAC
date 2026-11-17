@@ -1,6 +1,7 @@
 
 
 uint64 timestamp                # time since system start (microseconds)
+uint64 timestamp_sample         # 最后真正接受并更新估计值的物理采样时间；拒绝原始测量时保持不变，尚无有效估计时为0
 
 uint8 type			# 这一帧的类型(如果是多个传感器，则还需要有index，此处假设所有传感器都只有一个，因此type可以代表index)
 uint8 DEPTH_TYPE_PR = 0     	# 深度计

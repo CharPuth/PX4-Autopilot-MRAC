@@ -41,9 +41,9 @@ namespace
 {
 
 static constexpr uint8_t MINIMUM_DIFFERENTIAL_FIX_TYPE{4}; ///< Hydro 可接受的最低 DGPS fix_type。
-static constexpr float MEDIUM_HORIZONTAL_POSITION_STD_M{1.f}; ///< MEDIUM 经纬度标准差上限，单位 m。
+static constexpr float MEDIUM_HORIZONTAL_POSITION_STD_M{4.f}; ///< MEDIUM 经纬度标准差上限，允许短时 PSRDIFF 回退，单位 m。
 static constexpr float HIGH_HORIZONTAL_POSITION_STD_M{0.2f}; ///< HIGH 经纬度标准差上限，单位 m。
-static constexpr float MEDIUM_ALTITUDE_STD_M{2.f}; ///< MEDIUM 高度标准差上限，单位 m。
+static constexpr float MEDIUM_ALTITUDE_STD_M{10.f}; ///< MEDIUM 高度标准差上限，允许短时 PSRDIFF 回退，单位 m。
 static constexpr float HIGH_ALTITUDE_STD_M{0.5f}; ///< HIGH 高度标准差上限，单位 m。
 static constexpr float MEDIUM_SPEED_STD_M_S{0.5f}; ///< MEDIUM 水平/垂向速度标准差上限，单位 m/s。
 static constexpr float HIGH_SPEED_STD_M_S{0.2f}; ///< HIGH 水平/垂向速度标准差上限，单位 m/s。

@@ -44,7 +44,9 @@ using math::radians;
 // 对于有些舵机只允许50Hz的运行频率
 static constexpr uint32_t CONTROL_RUN_INTERVAL_US{10000};
 static constexpr hrt_abstime RESIDUAL_TIMEOUT_US{100000}; // allocator residual 最大有效年龄，100 ms。
-static constexpr float STATE_UPDATE_TIMEOUT_S{1.0f}; // 当前所选位置/速度源最大允许断更时间，单位 s。
+static constexpr hrt_abstime TIMEOUT_DEPTH_PID_CONTINUITY_US{100000}; // 连续超时深度 PID 周期允许的最大调度间隔，单位 us。
+static constexpr float STATE_UPDATE_TIMEOUT_S{2.0f}; // 当前所选位置/速度源最大允许断更时间，单位 s。
+static constexpr hrt_abstime TIMEOUT_DEPTH_SAMPLE_MAX_AGE_US{static_cast<hrt_abstime>(STATE_UPDATE_TIMEOUT_S * 1e6f)}; // 超时备用深度计样本最大物理年龄，单位 us。
 static constexpr int32_t DEBUG_ARRAY_RATE_MIN_HZ{0}; // debug_array 停发值，也是允许的最小整数频率。
 static constexpr int32_t DEBUG_ARRAY_RATE_MAX_HZ{20}; // debug_array 允许的最大发送频率，单位 Hz。
 static constexpr hrt_abstime MICROSECONDS_PER_SECOND{1000000}; // 把整数 Hz 换算为发送间隔时使用。
@@ -456,12 +458,20 @@ void HydroPositionControl::reset_state_source()
 	_rtk_map_projection = MapProjection{};
 	_rtk_reference_altitude_msl_m = NAN;
 	_rtk_speed_m_s = NAN;
-	_rtk_velocity_ne = matrix::Vector2f(NAN, NAN);
+	// _rtk_velocity_ne = matrix::Vector2f(NAN, NAN);
 	_rtk_velocity_down_m_s = NAN;
 	DEV_TIMER_StartTimer(&_state_update_timer, STATE_UPDATE_TIMEOUT_S);
 	DEV_TIMER_StartTimer(&_depth_update_timer, STATE_UPDATE_TIMEOUT_S);
 	_state_source_reset_pending = false;
 	_gps_de_source_reset_pending = false;
+	_timeout_depth_pid.reset();
+	_last_timeout_depth_pid_run = 0;
+	_last_timeout_depth_sample_timestamp = 0;
+	_last_timeout_depth_accepted_timestamp = 0;
+	_timeout_depth_velocity_calc.reset();
+	_timeout_depth = NAN;
+	_timeout_depth_type = depth_estimated_s::DEPTH_TYPE_NUM;
+	_state_timeout_active = false;
 }
 
 /**
@@ -778,6 +788,174 @@ void HydroPositionControl::_update_cached_params_from_param_system()
 }
 
 /**
+ * @brief 功能：连续维护独立深度计跳点校验和最后有效测量缓存，不影响正常控制。
+ *
+ * @param now 当前控制循环时刻，单位 us；候选测量读取 _hydro_depth 缓存。
+ * @return true 表示本周期接受了新的有效深度计物理样本，否则为 false。
+ * @usage 每个 Run() 更新订阅后调用一次；只校验测量，不计算或发布控制力。
+ */
+bool HydroPositionControl::update_timeout_depth_state(hrt_abstime now)
+{
+	const hrt_abstime sample_timestamp = _hydro_depth.timestamp_sample;
+	const bool depth_type_valid = (_hydro_depth.type == depth_estimated_s::DEPTH_TYPE_PR)
+				      || (_hydro_depth.type == depth_estimated_s::DEPTH_TYPE_LV);
+
+	// 只消费估计器真正接受的测量时间；拒绝原始值时递增的发布/原始时间不能冒充新估计。
+	if (!depth_type_valid || !PX4_ISFINITE(_hydro_depth.depth_estimated) || sample_timestamp == 0
+	    || sample_timestamp > now || now - sample_timestamp >= TIMEOUT_DEPTH_SAMPLE_MAX_AGE_US) {
+		return false;
+	}
+
+	if (_timeout_depth_type != _hydro_depth.type) {
+		// 压力计和水位计的零点/时间轴不保证一致；只有实际换源才清空校验历史。
+		_timeout_depth_velocity_calc.reset();
+		_timeout_depth = NAN;
+		_last_timeout_depth_sample_timestamp = 0;
+		_last_timeout_depth_accepted_timestamp = 0;
+		_timeout_depth_type = _hydro_depth.type;
+		// 仅标记时间轴不连续；控制器是否复位仍由超时处理函数统一决定。
+		_last_timeout_depth_pid_run = 0;
+	}
+
+	if (sample_timestamp <= _last_timeout_depth_sample_timestamp) {
+		return false;
+	}
+
+	_last_timeout_depth_sample_timestamp = sample_timestamp;
+	(void)_timeout_depth_velocity_calc.updateAxis(2, _hydro_depth.depth_estimated, sample_timestamp,
+			_velocity_calc_params);
+	const bool sample_accepted = _timeout_depth_velocity_calc.axis_sample_accepted(2);
+
+	if (sample_accepted) {
+		_timeout_depth = _hydro_depth.depth_estimated;
+		_last_timeout_depth_accepted_timestamp = sample_timestamp;
+	}
+
+	return sample_accepted;
+}
+
+/**
+ * @brief 功能：在数据源超时及恢复预热期间，独立发布深度 PID 或原手动备用控制。
+ * @param context 本周期状态、目标及独立深度计校验结果。
+ * @param[in,out] depth_mrac_debug 本周期诊断数据，填充备用控制结果并发布。
+ * @return 无；发布力、姿态、备用速度和诊断数据，不清空正常测量窗口。
+ * @usage Run() 进入超时/恢复预热分支后调用一次，随后立即返回。
+ */
+void HydroPositionControl::handle_state_timeout(const StateTimeoutContext &context,
+		DepthMracDebugCycle &depth_mrac_debug)
+{
+	// 正常 PID/MRAC 在任何数据源超时周期都保持原有复位语义；超时深度 PID 使用独立实例保存连续状态。
+	reset_controllers();
+	_delta_fx = 0.f;
+	_delta_fz = 0.f;
+	_last_fx_cmd = 0.f;
+	_last_fz_cmd = 0.f;
+
+	// 深度计使用独立且连续校验的缓存；不能因进入超时分支或 PID 复位而丢失跳点历史。
+	const bool timeout_depth_source_available = (_gps_de_source == DEPTH_SOURCE_ESTIMATOR)
+			&& PX4_ISFINITE(_timeout_depth) && (_last_timeout_depth_accepted_timestamp != 0)
+			&& (context.now >= _last_timeout_depth_accepted_timestamp)
+			&& ((context.now - _last_timeout_depth_accepted_timestamp) < TIMEOUT_DEPTH_SAMPLE_MAX_AGE_US);
+	const bool timeout_pid_continuous = (_last_timeout_depth_pid_run != 0)
+					    && (context.now >= _last_timeout_depth_pid_run)
+					    && ((context.now - _last_timeout_depth_pid_run) <= TIMEOUT_DEPTH_PID_CONTINUITY_US);
+	const float timeout_depth = timeout_depth_source_available ? _timeout_depth : NAN; // 备用深度与正常 _h 分离，单位 m。
+
+	const bool timeout_depth_pid_active = timeout_depth_source_available && context.armed && context.in_stab
+					      && PX4_ISFINITE(timeout_depth);
+	float force_x{0.f}; // 本超时周期电池补偿前的 Fx 指令，单位 N。
+	float force_z{0.f}; // 本超时周期电池补偿前的 Fz 指令，单位 N。
+
+	if (timeout_depth_pid_active) {
+		if (!timeout_pid_continuous) {
+			// 新的超时时段不能继承上一次断流期间的积分和微分状态。
+			_timeout_depth_pid.reset();
+		}
+
+		if (!context.motor_output_enabled) {
+			// 与正常直接 PID 一致：电机关闭时冻结积分，P/D/配平仍可生成垂向执行机构指令。
+			_timeout_depth_pid.resetIntegral();
+		}
+
+		const float configured_depth_pid_trim = _param_hy_dp_pid_trim.get(); // QGC 配置的直接 PID 配平力，单位 N。
+		const float depth_trim = PX4_ISFINITE(configured_depth_pid_trim) ? -configured_depth_pid_trim : 0.f;
+		force_z = _timeout_depth_pid.update(context.depth_setpoint, timeout_depth, _depth_direct_pid_params, depth_trim,
+						    context.motor_output_enabled, context.depth_sample_accepted,
+						    _last_timeout_depth_accepted_timestamp);
+		const float manual_fx = context.rc_connected && PX4_ISFINITE(_manual_control_setpoint.pitch) ?
+					-_manual_control_setpoint.pitch * _manual_thrust_fx_thr : 0.f;
+		force_x = manual_fx * TOTAL_FORWARD_THRUST_FACTOR * _max_thrust;
+		_last_timeout_depth_pid_run = context.now;
+
+	} else {
+		// 特殊条件不完整时严格执行原有备用映射：固定 Fx，pitch 杆控制 Fz。
+		_timeout_depth_pid.reset();
+		_last_timeout_depth_pid_run = 0;
+		const float manual_fx = context.armed && context.rc_connected ? _manual_thrust_fx_thr : 0.f;
+		const float manual_fz = context.armed && context.rc_connected
+					&& PX4_ISFINITE(_manual_control_setpoint.pitch) ?
+					-_manual_control_setpoint.pitch * _manual_thrust_fz_thr : 0.f;
+		force_x = manual_fx * TOTAL_FORWARD_THRUST_FACTOR * _max_thrust;
+		force_z = manual_fz * _max_thrust;
+	}
+
+	vehicle_thrust_setpoint_s thrust_sp{};
+	thrust_sp.timestamp = context.now;
+	thrust_sp.timestamp_sample = timeout_depth_pid_active ? _last_timeout_depth_accepted_timestamp :
+				     ((context.state_sample_timestamp != 0) ? context.state_sample_timestamp : context.now);
+	thrust_sp.xyz[0] = force_x * _battery_scale;
+	thrust_sp.xyz[1] = 0.f;
+	thrust_sp.xyz[2] = force_z * _battery_scale;
+	_hydro_thrust_sp_pub.publish(thrust_sp);
+
+	vehicle_attitude_setpoint_s att_sp{};
+	att_sp.timestamp = context.now;
+	att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max, -_manual_roll_max,
+					    _manual_roll_max);
+
+	if (_param_hy_p_src.get() == 1) {
+		att_sp.pitch_body = math::constrain(_pitch_setpoint, -_manual_pitch_max, _manual_pitch_max);
+
+	} else {
+		att_sp.pitch_body = constrain_finite(_manual_control_setpoint.aux1 * _manual_pitch_max, -_manual_pitch_max,
+						     _manual_pitch_max);
+	}
+
+	att_sp.yaw_body = NAN;
+	_attitude_sp_pub.publish(att_sp);
+
+	hydro_velocity_s hydro_velocity_msg{};
+	hydro_velocity_msg.timestamp = context.now;
+	hydro_velocity_msg.speed_squared = context.alternative_speed * context.alternative_speed;
+	_hydro_velocity_pub.publish(hydro_velocity_msg);
+
+	depth_mrac_debug.timestamp_sample = timeout_depth_pid_active ? _last_timeout_depth_accepted_timestamp :
+					    depth_mrac_debug.timestamp_sample;
+	depth_mrac_debug.depth = timeout_depth;
+	depth_mrac_debug.depth_velocity = NAN;
+	depth_mrac_debug.depth_sample_accepted = context.depth_sample_accepted;
+	depth_mrac_debug.mrac_state_valid = false;
+	depth_mrac_debug.force_command_unscaled = force_z;
+	depth_mrac_debug.force_command_published = thrust_sp.xyz[2];
+	publish_depth_mrac_debug(depth_mrac_debug);
+
+	if (should_publish_debug_array(context.now)) {
+		debug_array_s debug_msg{};
+		debug_msg.timestamp = context.now;
+		debug_msg.id = 6;
+		set_debug_array_name(debug_msg, "offline");
+		// 深度沿用控制器的 NED Down 正方向；力均为电池补偿前的物理力。
+		// 深度 PID 未运行时已复位，其总输出和积分输出均为 0，不混入手动备用 Fz。
+		debug_msg.data[0] = context.depth_setpoint; // 深度目标值，单位 m。
+		debug_msg.data[1] = timeout_depth; // 深度实际值，单位 m；无有效深度时为 NAN。
+		debug_msg.data[2] = _timeout_depth_pid.get_last_output(); // 深度控制器限幅后的总输出，单位 N。
+		debug_msg.data[3] = _timeout_depth_pid.get_iout(); // 深度控制器积分输出，单位 N。
+		debug_msg.data[4] = force_x; // 速度通道期望力 Fx，单位 N。
+		_velocity_debug_array_pub.publish(debug_msg);
+	}
+}
+
+/**
  * @brief hydro_pos_control 主循环。
  *
  * @param 无；由 PX4 WorkQueue 按 CONTROL_RUN_INTERVAL_US 固定周期调度。
@@ -835,6 +1013,7 @@ void HydroPositionControl::Run()
 	const bool is_rtk_gps_updated = _rtk_gps_sub.update(
 						&_rtk_gps); // 接收 UART 按 RMC > GNGGA > BESTNAVA 逐字段择优后的状态。
 	const bool is_depth_updated = _depth_estimated_sub.update(&_hydro_depth); // 接收最新深度传感器。
+	const bool timeout_depth_sample_accepted = update_timeout_depth_state(now); // 连续校验独立深度计，正常控制期间也不丢失历史。
 
 	const bool use_rtk_gps = _state_source == STATE_SOURCE_RTK_GPS;
 	const bool use_depth_estimator = use_rtk_gps && (_gps_de_source == DEPTH_SOURCE_ESTIMATOR);
@@ -891,6 +1070,7 @@ void HydroPositionControl::Run()
 						    selected_position_ned(0), selected_position_ned(1));
 			received_rtk_speed_m_s = _rtk_gps.speed_m_s;
 
+			// 这个条件会经常不成立,因为航向角经常无效
 			if (_rtk_gps.velocity_n_validity >= MINIMUM_RTK_DATA_VALIDITY
 			    && _rtk_gps.velocity_e_validity >= MINIMUM_RTK_DATA_VALIDITY
 			    && PX4_ISFINITE(_rtk_gps.velocity_ne_m_s[0])
@@ -918,15 +1098,12 @@ void HydroPositionControl::Run()
 
 		if (use_depth_estimator) {
 			selected_depth_source_updated = is_depth_updated;
-			received_depth_sample_ts = (_hydro_depth.type == depth_estimated_s::DEPTH_TYPE_LV) ?
-						   _hydro_depth.timestamp_sample_lv : _hydro_depth.timestamp_sample_pr;
-
-			if (received_depth_sample_ts == 0) {
-				received_depth_sample_ts = _hydro_depth.timestamp;
-			}
-
+			received_depth_sample_ts = _hydro_depth.timestamp_sample;
 			received_depth_m = _hydro_depth.depth_estimated;
-			selected_depth_valid = received_depth_sample_ts != 0 && PX4_ISFINITE(received_depth_m);
+			selected_depth_valid = (_hydro_depth.type < depth_estimated_s::DEPTH_TYPE_NUM)
+					       && received_depth_sample_ts != 0 && received_depth_sample_ts <= now
+					       && now - received_depth_sample_ts < TIMEOUT_DEPTH_SAMPLE_MAX_AGE_US
+					       && PX4_ISFINITE(received_depth_m);
 
 		} else {
 			selected_depth_source_updated = is_rtk_gps_updated;
@@ -994,11 +1171,20 @@ void HydroPositionControl::Run()
 
 	if (has_new_state_sample) {  // 只有完整有效且时间戳新的所选源状态才刷新 watchdog。
 		if (state_watchdog_timed_out_before_update) {
-			// 无论物理时间戳继续递增还是重启回退，断流恢复后的首帧都不能与旧滑窗混用。
-			// 本帧作为新滑窗的第一个样本，控制器等待窗口重新就绪。
+			// 水平断流恢复只清空对应时间轴；GPS 的独立深度轴仍可能连续有效，不能一并丢弃。
 			_sliding_ready = false;
-			_velocity_calc.reset();
-			_position_ned = matrix::Vector3f(NAN, NAN, NAN);
+
+			if (use_rtk_gps) {
+				_velocity_calc.resetAxisState(0);
+				_velocity_calc.resetAxisState(1);
+				_position_ned(0) = NAN;
+				_position_ned(1) = NAN;
+
+			} else {
+				_velocity_calc.reset();
+				_position_ned = matrix::Vector3f(NAN, NAN, NAN);
+			}
+
 			_rtk_speed_m_s = NAN;
 			_rtk_velocity_ne = matrix::Vector2f(NAN, NAN);
 			_rtk_velocity_down_m_s = NAN;
@@ -1060,93 +1246,9 @@ void HydroPositionControl::Run()
 
 	const float alternative_speed = PX4_ISFINITE(_param_hy_alt_speed.get()) ? _param_hy_alt_speed.get() : 0.f;
 
-	const bool selected_depth_timed_out = use_rtk_gps && DEV_TIMER_TimeOut(&_depth_update_timer);
-
-	if (DEV_TIMER_TimeOut(&_state_update_timer) || selected_depth_timed_out) {
-
-		// 所选位置/速度数据源断连时立即清空 PID 积分和 MRAC 自适应参数。
-		reset_controllers();
-
-		// 清空滑动窗口速度估计器
-		_sliding_ready = false;
-		_velocity_calc.reset();
-		_position_ned = matrix::Vector3f(NAN, NAN, NAN);
-		_rtk_speed_m_s = NAN;
-		_rtk_velocity_ne = matrix::Vector2f(NAN, NAN);
-		_rtk_velocity_down_m_s = NAN;
-
-		vehicle_thrust_setpoint_s thrust_sp{};
-		// 这条 uORB 消息在本节点发布/入队的时间戳
-		thrust_sp.timestamp = now;
-		// 这条消息内容所基于的原始样本采集时间，通常来自传感器数据的时间标记
-		thrust_sp.timestamp_sample = (state_sample_ts != 0) ? state_sample_ts : now;
-		// hydro_thrust_setpoint 复用 vehicle_thrust_setpoint_s 结构体，但 xyz 单位是 N。
-		// 因为所选状态源不可用，用遥控器直接决定期望力。
-		// 曹越代码中期望力范围限制在非负数。我想了想，他是对的。油门摇杆一般就是放在最下面，如果映射为-1的话，相当于在一般状态下就希望有个反向推力，不太妥当。
-		const float manual_fx = armed && is_rc_connected ?
-					_manual_thrust_fx_thr : 0.f; // RC 有效时使用固定备用 Fx 比例，不随油门位置连续变化。
-		const float manual_fz = armed && is_rc_connected && PX4_ISFINITE(_manual_control_setpoint.pitch) ?
-					-_manual_control_setpoint.pitch *
-					_manual_thrust_fz_thr : 0.f; // pitch 杆 [-1,1] 转成 [-thr,thr] 的手动 Fz 指令。
-		// 与原 Rate 层用法一致：电池比例只缩放最终物理期望力，不改变控制器或遥控器内部状态。
-		thrust_sp.xyz[0] = manual_fx * TOTAL_FORWARD_THRUST_FACTOR * _max_thrust * _battery_scale;
-		thrust_sp.xyz[1] = 0.f;
-		thrust_sp.xyz[2] = manual_fz * _max_thrust * _battery_scale;   // 水翼舵机最多就在40度
-		// 状态源超时时不运行 MRAC；清除历史命令，禁止手动备用力进入下一次 MRAC 回归量。
-		_last_fx_cmd = 0.f;
-		_last_fz_cmd = 0.f;
-		_hydro_thrust_sp_pub.publish(thrust_sp);
-
-		vehicle_attitude_setpoint_s att_sp{};  // 正常发布
-		att_sp.timestamp = now;
-		att_sp.roll_body = constrain_finite(_manual_control_setpoint.roll * _manual_roll_max, -_manual_roll_max,
-						    _manual_roll_max);
-
-		if (_param_hy_p_src.get() == 1) {
-			// QGC 参数单位为 deg；转换为控制器使用的 rad，并再次限制到参数声明的安全范围。
-			att_sp.pitch_body = math::constrain(_pitch_setpoint, -_manual_pitch_max, _manual_pitch_max);
-
-		} else {
-			// 遥控杆生成的 pitch 目标加上零位偏移；总目标继续受 HY_POS_P_MAX 限制。
-			att_sp.pitch_body = constrain_finite(_manual_control_setpoint.aux1 * _manual_pitch_max, -_manual_pitch_max,
-							     _manual_pitch_max);
-		}
-
-		// HydroAttitudeControl 不消费 yaw_body；显式发布 NAN，禁止把绝对 yaw 带入后续计算。
-		att_sp.yaw_body = NAN;
-		_attitude_sp_pub.publish(att_sp);
-
-		// 状态源超时时速度估计不再可信，主动发布人工备用速度，防止分配器继续使用旧速度缓存。
-		hydro_velocity_s hydro_velocity_msg{};
-		hydro_velocity_msg.timestamp = now;
-		hydro_velocity_msg.speed_squared = alternative_speed * alternative_speed;
-		_hydro_velocity_pub.publish(hydro_velocity_msg);
-		depth_mrac_debug.force_command_unscaled = manual_fz * _max_thrust;
-		depth_mrac_debug.force_command_published = thrust_sp.xyz[2];
-		publish_depth_mrac_debug(depth_mrac_debug);
-
-		/* debug_array 发布 */
-		if (should_publish_debug_array(now)) {
-			debug_array_s debug_msg{};
-			debug_msg.timestamp = now;
-			debug_msg.id = 6;  // 这个数字是随便取的。
-			set_debug_array_name(debug_msg, "offline");
-
-			debug_msg.data[0] = thrust_sp.xyz[0];
-			debug_msg.data[1] = thrust_sp.xyz[2];
-			debug_msg.data[2] = att_sp.roll_body;
-			debug_msg.data[3] = att_sp.pitch_body;
-			debug_msg.data[4] = depth_sp;
-			debug_msg.data[5] = v_sp;
-			debug_msg.data[6] = _hydro_depth.depth_estimated;
-
-			_velocity_debug_array_pub.publish(debug_msg);
-		}
-
-		// 状态源超时时无论本周期是否到达 debug_array 发布间隔，都必须结束本次控制循环。
-		perf_end(_loop_perf);
-		return;
-	}
+	const bool state_timed_out = DEV_TIMER_TimeOut(&_state_update_timer);
+	const bool selected_depth_timed_out = use_rtk_gps && (DEV_TIMER_TimeOut(&_depth_update_timer)
+					    || (use_depth_estimator && !selected_depth_valid)); // 估计年龄按接受时间检查，不能由延迟发布延长。
 
 	matrix::Vector3f sliding_world{NAN, NAN, NAN}; // 滑窗世界系速度，单位 m/s
 	bool state_sample_accepted_this_cycle{false}; // 本周期所选数据源位置是否被实际速度滑窗接受。
@@ -1246,6 +1348,27 @@ void HydroPositionControl::Run()
 				    sqrtf(sliding_world(0) * sliding_world(0) + sliding_world(1) * sliding_world(1))) : NAN;
 	_w = sliding_world_valid ? sliding_world(2) : NAN;
 	_hdot = _w;
+
+	// 两种水平源超时均走同一入口。恢复首帧虽已刷新 watchdog，但窗口尚未就绪时继续备用控制，
+	// 禁止在预热期间短暂恢复“固定 Fx、pitch 控制 Fz”的旧映射；窗口就绪后原正常控制路径不变。
+	if (state_timed_out || selected_depth_timed_out || (_state_timeout_active && !_sliding_ready)) {
+		_state_timeout_active = true;
+		StateTimeoutContext timeout_context{};
+		timeout_context.now = now;
+		timeout_context.state_sample_timestamp = state_sample_ts;
+		timeout_context.depth_setpoint = depth_sp;
+		timeout_context.alternative_speed = alternative_speed;
+		timeout_context.armed = armed;
+		timeout_context.in_stab = in_stab;
+		timeout_context.rc_connected = is_rc_connected;
+		timeout_context.motor_output_enabled = motor_output_enabled;
+		timeout_context.depth_sample_accepted = timeout_depth_sample_accepted;
+		handle_state_timeout(timeout_context, depth_mrac_debug);
+		perf_end(_loop_perf);
+		return;
+	}
+
+	_state_timeout_active = false;
 
 // 把速度发布出去，控制分配会用到
 	hydro_velocity_s hydro_velocity_msg{};

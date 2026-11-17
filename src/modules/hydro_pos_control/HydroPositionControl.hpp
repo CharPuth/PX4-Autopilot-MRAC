@@ -174,6 +174,23 @@ private:
 	};
 
 	/**
+	 * @brief 汇总状态源超时处理所需的本周期输入，避免将超时逻辑拆散到正常控制路径。
+	 *
+	 * @usage Run() 检测到数据源超时或断流恢复滑窗尚未就绪时构造，交给 handle_state_timeout()。
+	 */
+	struct StateTimeoutContext {
+		hrt_abstime now{0}; ///< 当前控制循环时间戳，单位 us。
+		hrt_abstime state_sample_timestamp{0}; ///< 最近接受的水平状态物理采样时间戳，单位 us。
+		float depth_setpoint{NAN}; ///< 本周期深度目标，NED Down 为正，单位 m。
+		float alternative_speed{0.f}; ///< 状态源超时时发布给分配器的备用速度，单位 m/s。
+		bool armed{false}; ///< 当前是否已经解锁。
+		bool in_stab{false}; ///< 当前是否处于 STAB 模式。
+		bool rc_connected{false}; ///< manual_control_setpoint 当前是否有效。
+		bool motor_output_enabled{false}; ///< 遥控油门是否超过电机启停门限。
+		bool depth_sample_accepted{false}; ///< 本周期独立深度计校验窗口是否接受了新的物理样本。
+	};
+
+	/**
 	 * @brief 模块主循环，由 WorkQueue 按固定周期调度。
 	 *
 	 * @usage 内部完成参数更新、速度估计、姿态目标和期望力 setpoint 发布。
@@ -202,6 +219,24 @@ private:
 	 * @usage HY_STATE_SRC 或 HY_GPS_DE_SRC 发生切换后在 Run() 中调用，禁止不同坐标原点和时间轴的样本混入同一估计窗口。
 	 */
 	void reset_state_source();
+
+	/**
+	 * @brief 独立处理状态源超时周期的深度 PID 或原手动力备用输出。
+	 *
+	 * @param context 本周期状态、遥控状态和目标值；深度计测量读取独立校验后的缓存。
+	 * @param[in,out] depth_mrac_debug 本周期深度调试数据；函数填入力命令和深度样本状态后发布。
+	 * @return 无；函数完成超时周期的力、姿态、速度和调试话题发布。
+	 * @usage 仅由 Run() 的数据源超时/恢复预热分支调用；调用后立即结束本周期，不执行正常控制器。
+	 */
+	void handle_state_timeout(const StateTimeoutContext &context, DepthMracDebugCycle &depth_mrac_debug);
+
+	/**
+	 * @brief 功能：独立维护深度计样本的跳点校验历史，不改变正常控制路径的状态和控制器。
+	 * @param now 当前控制循环时刻，单位 us。
+	 * @return true 表示本周期接受了新的有效深度计样本；重复、跳点或非法样本返回 false。
+	 * @usage 每个 Run() 在更新深度订阅后调用一次，保证进入超时分支时仍有连续的深度校验历史。
+	 */
+	bool update_timeout_depth_state(hrt_abstime now);
 
 	/**
 	 * @brief 用同一组已接受深度样本的时间轴拟合实际深度和接收周期参考深度。
@@ -314,6 +349,9 @@ private:
 	float _q{NAN};       // body-y pitch rate (rad/s)
 
 	VelocityCalc _velocity_calc{};                        ///< 实际 NED 位置的逐轴滑动窗口速度估计器；RTK 模式允许 N/E/D 使用独立时间戳。
+	VelocityCalc _timeout_depth_velocity_calc{};          ///< 仅使用 D 轴的独立深度计跳点校验窗口；不与动捕零点或恢复中的正常滑窗混用。
+	float _timeout_depth{NAN};                            ///< 独立校验后最近接受的深度计深度，NED 向下为正，单位 m。
+	uint8_t _timeout_depth_type{depth_estimated_s::DEPTH_TYPE_NUM}; ///< 独立深度窗口的传感器类型；类型改变时必须重建基准。
 	PairedDepthWindow _paired_depth_window{};              ///< 实际/参考深度共用时间戳的标量窗口，生成同相位位置和速度误差。
 	VelocityCalc::Params _velocity_calc_params{};         ///< 从 QGC 参数缓存后的滑动窗口参数。
 	bool _sliding_ready{false}; // 滑动窗口是否开始输出有效数据。
@@ -340,6 +378,7 @@ private:
 	// STAB force controllers (library)
 	DepthMRAC _depth_mrac{};
 	SpeedMRAC _speed_mrac{};
+	SimplePID _timeout_depth_pid{}; ///< 水平状态超时时使用的独立直接深度 PID，复用正常直接 PID 参数但不共享积分状态。
 	SimplePID _depth_position_pid{}; ///< 深度位置 PID：普通 PID 模式输出 Fz，串级 PID 模式输出垂向速度目标。
 	SimplePID _depth_velocity_pid{}; ///< 深度串级内环 PID：垂向速度误差转换为机体 z 向期望力 Fz。
 	SimplePID _speed_pid{}; ///< 合速度通道 PID，输出为机体 x 向期望力 Fx。
@@ -350,6 +389,10 @@ private:
 
 	bool _is_pid_need_reset{false}; ///< 下一个有效 STAB 周期是否需要重置PID控制器。
 	bool _is_mrac_need_reset{false}; ///< 下一个有效 STAB 周期是否需要重置MRAC控制器。
+	bool _state_timeout_active{false}; ///< 已进入断流备用控制，直到所选正常速度滑窗恢复就绪才退出，避免预热期间切换摇杆通道。
+	hrt_abstime _last_timeout_depth_pid_run{0}; ///< 超时深度 PID 上一次运行时刻，单位 us；用于识别新的超时控制时段。
+	hrt_abstime _last_timeout_depth_sample_timestamp{0}; ///< 超时分支最近处理的深度计样本时刻，单位 us；防止缓存样本重复触发跳点检查。
+	hrt_abstime _last_timeout_depth_accepted_timestamp{0}; ///< 超时分支最近接受的深度计样本时刻，单位 us；与 PID 测量和输出时间戳配对。
 	bool _motor_output_enabled_last{false}; ///< 上一控制周期的电机允许状态，用于检测启停边沿并重置 MRAC。
 	float _last_fx_cmd{0.f}; ///< 上一 MRAC 周期实际发布给 HydroAllocator 的 Fx 命令，已包含电池补偿，单位 N。
 	float _last_fz_cmd{0.f}; ///< 上一 MRAC 周期实际发布给 HydroAllocator 的 Fz 命令，已包含电池补偿，单位 N。
@@ -358,7 +401,7 @@ private:
 	int32_t _speed_setpoint_source{0}; ///< 速度目标来源：0=HY_SPEED_SP，1=遥控器油门杆。
 	int32_t _state_source{0}; ///< 位置/速度数据源：0=动捕，1=UART 差分 GPS。
 	bool _state_source_reset_pending{false}; ///< 参数切换后等待 Run() 清空旧源坐标原点、滑窗和控制器状态。
-	int32_t _gps_de_source{0}; // 当数据源是差分GPS时，深度来源：0=深度计，1=差分GPS
+	int32_t _gps_de_source{0}; ///< 正常 GPS 模式的深度来源：0=深度计，1=GPS；任一水平源超时后，0 允许独立深度计备用 PID。
 	bool _gps_de_source_reset_pending{false}; ///< 参数切换后等待 Run() 清空旧源坐标原点、滑窗和控制器状态。
 
 	// Cached PID/MRAC parameters (updated from param system in this module)
