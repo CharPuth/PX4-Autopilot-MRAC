@@ -22,4 +22,24 @@ else
 fi
 
 rgbled_pwm start
+# This parameter is generated only for the SPI5-PWM build; absent on default.
+# Auto-start only on CUAV V5+ revisions V550/V552, not V5nano or generic FMUv5.
+if ver hwtypecmp V5005000 V5005002
+then
+	if param compare -s SP5PWM_EN 1
+	then
+		# PF7: reserved unidirectional tail ESC. Normal control stays at DIS until connected.
+		# 1000 us is the default low-throttle stop, NOT the folding servos' 1500 us midpoint.
+		# These are defaults only: inspect saved QGC values and verify the ESC's actual range.
+		param set-default SP5PWM_FUNC1 452
+		param set-default SP5PWM_DIS1 1000
+		param set-default SP5PWM_MIN1 1000
+		param set-default SP5PWM_MAX1 2000
+		param set-default SP5PWM_FAIL1 1000
+		# PF8/PF9 are dedicated fold servos; saved QGC mappings may override defaults.
+		param set-default SP5PWM_FUNC2 450
+		param set-default SP5PWM_FUNC3 451
+		spi5_pwm_out start
+	fi
+fi
 safety_button start

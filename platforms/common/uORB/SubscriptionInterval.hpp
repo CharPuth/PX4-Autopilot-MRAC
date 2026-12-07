@@ -120,13 +120,19 @@ public:
 	 * Copy the struct
 	 * @param dst The destination pointer where the struct will be copied.
 	 * @return true only if topic was copied successfully.
+	 * 功能：复制最新消息，并推进限频时间戳。
+	 * 输入输出参数：dst 接收消息；成功返回 true，失败不改变限频状态。
+	 * 用法：可由 update 或启动阶段的强制读取调用；开机时间小于间隔时也必须安全。
 	 */
 	bool copy(void *dst)
 	{
 		if (_subscription.copy(dst)) {
 			const hrt_abstime now = hrt_absolute_time();
+			// hrt_abstime 为无符号数：启动不足一个间隔时 now - interval 会下溢。
+			// 下溢值会把 _last_update 推到遥远未来，使 hrt_elapsed_time 永远返回 0。
+			const hrt_abstime earliest_update = (now > _interval_us) ? now - _interval_us : 0;
 			// shift last update time forward, but don't let it get further behind than the interval
-			_last_update = math::constrain(_last_update + _interval_us, now - _interval_us, now);
+			_last_update = math::constrain(_last_update + _interval_us, earliest_update, now);
 			return true;
 		}
 
@@ -137,6 +143,8 @@ public:
 
 	uint8_t		get_instance() const { return _subscription.get_instance(); }
 	uint32_t        get_interval_us() const { return _interval_us; }
+	/** 功能：只读获取限频时间戳。输入输出参数：无；返回微秒时间。用法：诊断调用者自行同步并发访问。 */
+	hrt_abstime     get_last_update() const { return _last_update; }
 	unsigned	get_last_generation() const { return _subscription.get_last_generation(); }
 	orb_id_t	get_topic() const { return _subscription.get_topic(); }
 

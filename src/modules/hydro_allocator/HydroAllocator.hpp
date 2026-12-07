@@ -46,6 +46,7 @@
 #include <uORB/topics/vehicle_thrust_setpoint.h>
 #include <uORB/topics/actuator_motors.h>
 #include <uORB/topics/actuator_servos.h>
+#include <uORB/topics/hydro_fold_setpoint.h>
 #include <uORB/topics/manual_control_setpoint.h>
 #include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/hydro_allocation_residual.h>
@@ -310,9 +311,12 @@ private:
 
 	manual_control_setpoint_s		_manual_control_setpoint{0}; ///< 最近一次遥控器杆量输入。
 	vehicle_attitude_s			_vehicle_attitude{0}; ///< 最近一次机体姿态四元数。
+	float _manual_wing_fold_output{0.f}; ///< 模式2机翼折叠位置，经独立输出函数映射到PF8。
+	float _manual_hydrofoil_fold_output{0.f}; ///< 模式2水翼折叠位置，经独立输出函数映射到PF9。
 
 	uORB::Publication<actuator_motors_s>	_hydro_motors_pub{ORB_ID(hydro_motors)}; ///< 左右水下推进器归一化输出发布器。
-	uORB::Publication<actuator_servos_s>	_hydro_servos_pub{ORB_ID(hydro_servos)}; ///< 左右水翼舵机归一化输出发布器。
+	uORB::Publication<actuator_servos_s>	_hydro_servos_pub{ORB_ID(hydro_servos)}; ///< Servo1~8归一化输出；模式2的Servo3/8为NaN，不分配。
+	uORB::Publication<hydro_fold_setpoint_s> _hydro_fold_pub{ORB_ID(hydro_fold_setpoint)}; ///< PF8/PF9折叠舵机独立指令，不占用Servo3/8。
 	uORB::Publication<hydro_allocation_residual_s>	_hydro_allocation_residual_pub{ORB_ID(hydro_allocation_residual)}; ///< Fx/Fz分配残差发布器，供hydro_pos_control消费。
 
 	perf_counter_t _loop_perf; ///< Run() 执行耗时性能计数器。
@@ -352,6 +356,10 @@ private:
 	DEFINE_PARAMETERS(
 		(ParamInt<px4::params::HY_ALLOCATE_MODE>)
 		_param_hy_allocate_mode, ///< 分配方式：0 现有分配，1 四维联合求解，2 遥控器直接映射。
+		(ParamFloat<px4::params::HY_WING_FLD_SPD>)
+		_param_hy_wing_fld_spd, ///< 模式2机翼折叠舵机每次更新的最大归一化增量。
+		(ParamFloat<px4::params::HY_FOIL_FLD_SPD>)
+		_param_hy_foil_fld_spd, ///< 模式2水翼折叠舵机每次更新的最大归一化增量。
 		(ParamFloat<px4::params::HY_MAX_THRUST>) _param_hy_max_thrust, ///< 推进器最大推力，单位 N。
 		(ParamFloat<px4::params::HY_THR_MAX>) _param_hy_thr_max, ///< 单推进器最大归一化油门，范围 [0,1]。
 		(ParamFloat<px4::params::HY_WATER_RHO>)

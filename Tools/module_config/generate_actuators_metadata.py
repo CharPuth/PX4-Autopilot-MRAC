@@ -292,6 +292,12 @@ def get_actuator_output(yaml_config, output_functions, timer_config_file, verbos
 # Mixers
 mixers = None
 def get_mixers(yaml_config, output_functions, verbose):
+    """功能：生成包含执行器类型及测试初值的混控元数据。
+
+    输入输出参数：yaml_config 为模块配置，output_functions 为功能编号表，verbose 控制日志；
+    返回 mixer_v1 元数据，未配置 mixer 时返回 None。
+    用法：生成 actuators.json 时调用；允许用 function_min/max 描述名称不统一的连续功能。
+    """
     if not 'mixer' in yaml_config:
         return None
 
@@ -307,6 +313,14 @@ def get_mixers(yaml_config, output_functions, verbose):
             output_function = output_functions['common'][function_name]
             actuator_type['function-min'] = output_function['start']
             actuator_type['function-max'] = output_function['start'] + output_function['count'] - 1
+        elif 'function_min' in actuator_type_conf or 'function_max' in actuator_type_conf:
+            # Non-uniform labels can still share one testing range without changing their visible names.
+            first = actuator_type_conf.get('function_min')
+            last = actuator_type_conf.get('function_max')
+            if first is None or last is None or first > last:
+                raise ValueError('actuator type {} needs an ordered function_min/function_max pair'.format(actuator_type_key))
+            actuator_type['function-min'] = first
+            actuator_type['function-max'] = last
 
         values = actuator_type_conf['actuator_testing_values']
         actuator_type['values'] = {
@@ -350,7 +364,7 @@ def get_mixers(yaml_config, output_functions, verbose):
         for actuator_conf in current_type['actuators']:
             actuator = {
                     'actuator-type': actuator_conf['actuator_type'],
-                    'required': True, # for now always set as required
+                'required': actuator_conf.get('required', True),
                 }
             # sanity check that actuator type exists
             if actuator_conf['actuator_type'] not in actuator_types:

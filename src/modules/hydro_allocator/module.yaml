@@ -56,6 +56,30 @@ parameters:
         2: Manual RC passthrough
       default: 0
 
+    # 模式2中aux3选择PF8机翼折叠舵机的三个定点；本参数限制每次分配器更新的指令增量
+    HY_WING_FLD_SPD:
+      description:
+        short: Wing folding speed
+        long: Maximum normalized command increment for the PF8 wing-folding servo on each HydroAllocator update in manual mode. Set SP5PWM_FUNC2 to Hydro Wing Fold (450), not Servo3. A larger value reaches the aux3 target faster. This is an increment per update, not angular speed per second.
+      type: float
+      default: 0.01
+      min: 0.0
+      max: 1.0
+      decimal: 3
+      increment: 0.001
+
+    # 模式2中aux4选择PF9水翼折叠舵机的三个定点；本参数限制每次分配器更新的指令增量
+    HY_FOIL_FLD_SPD:
+      description:
+        short: Hydrofoil folding speed
+        long: Maximum normalized command increment for the PF9 hydrofoil-folding servo on each HydroAllocator update in manual mode. Set SP5PWM_FUNC3 to Hydro Hydrofoil Fold (451), not Servo8. A larger value reaches the aux4 target faster. This is an increment per update, not angular speed per second.
+      type: float
+      default: 0.01
+      min: 0.0
+      max: 1.0
+      decimal: 3
+      increment: 0.001
+
     #推进器归一化油门上限；用于主动制造执行器受限条件并验证分配残差补偿
     HY_THR_MAX:
       description:

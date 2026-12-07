@@ -39,6 +39,7 @@
 #include <uORB/topics/actuator_servos.h>
 #include <uORB/topics/actuator_armed.h>
 #include <uORB/topics/actuator_test.h>
+#include <uORB/topics/parameter_update.h>
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
 
@@ -112,6 +113,22 @@ public:
 		updateParams();
 	}
 
+	/** 功能：模拟输出驱动收到参数通知后刷新父子参数对象。
+	 * 输入输出参数：无输入；收到通知并完成刷新返回 true。
+	 * 用法：主机测试显式调用；不模拟 PX4IO 硬件、工作队列或解锁门控。
+	 */
+	bool processParameterUpdate()
+	{
+		parameter_update_s update{};
+
+		if (_parameter_update_sub.update(&update)) {
+			updateParams();
+			return true;
+		}
+
+		return false;
+	}
+
 	void sendMotors(const std::array<float, actuator_motors_s::NUM_CONTROLS> &motors, uint16_t reversible = 0)
 	{
 		actuator_motors_s actuator_motors{};
@@ -137,14 +154,18 @@ public:
 		_actuator_servos_pub.publish(actuator_servos);
 	}
 
-	void sendActuatorMotorTest(int function, float value, bool release_control)
+	/** 功能：发布一条标准或自定义电机测试命令。
+	 * 输入输出参数：function 为输出功能号；value 为测试值；release_control 选择释放；timeout_ms 为超时毫秒数。
+	 * 用法：主机测试显式驱动 ActuatorTest，默认超时 0 保持原有测试行为；无返回值。
+	 */
+	void sendActuatorMotorTest(int function, float value, bool release_control, uint32_t timeout_ms = 0)
 	{
 		actuator_test_s actuator_test{};
 		actuator_test.timestamp = hrt_absolute_time();
 		actuator_test.function = function;
 		actuator_test.value = value;
 		actuator_test.action = release_control ? actuator_test_s::ACTION_RELEASE_CONTROL : actuator_test_s::ACTION_DO_CONTROL;
-		actuator_test.timeout_ms = 0;
+		actuator_test.timeout_ms = timeout_ms;
 		_actuator_test_pub.publish(actuator_test);
 	}
 
@@ -174,6 +195,7 @@ public:
 	bool mixer_changed{false};
 
 private:
+	uORB::Subscription _parameter_update_sub{ORB_ID(parameter_update)}; ///< 测试用独立订阅，不限频以避免依赖墙钟等待。
 	uORB::Publication<actuator_test_s> _actuator_test_pub{ORB_ID(actuator_test)};
 	uORB::Publication<actuator_motors_s> _actuator_motors_pub{ORB_ID(actuator_motors)};
 	uORB::Publication<actuator_servos_s> _actuator_servos_pub{ORB_ID(actuator_servos)};
@@ -434,6 +456,134 @@ TEST_F(MixerModuleTest, arming)
 	EXPECT_FALSE(test_module.was_scheduled);
 }
 
+/** 功能：验证 PF7 占位电机在正常、预解锁和解锁状态始终停机，同时保持 PF8/PF9 折叠输出语义。
+ * 输入输出参数：由 GTest 提供测试环境；输出为断言结果。
+ * 用法：运行 functional-mixer_module_tests；测试参数和脉宽由主机模拟，不触碰真实执行器。
+ */
+TEST_F(MixerModuleTest, HydroTailMotorNormalControlStaysStopped)
+{
+	OutputModuleTest test_module;
+	test_module.configureFunctions({(int)OutputFunction::Hydro_Tail_Motor,
+					(int)OutputFunction::Hydro_Wing_Fold,
+					(int)OutputFunction::Hydro_Hydrofoil_Fold});
+	MixingOutput mixing_output{PARAM_PREFIX, MAX_NUM_OUTPUTS, test_module, MixingOutput::SchedulingPolicy::Disabled, false, false};
+	// 测试中固定模拟脉宽；生产驱动不调用 setAllMin/MaxValues，保留参数在线刷新句柄。
+	mixing_output.setAllDisarmedValues(1500);
+	mixing_output.disarmedValue(0) = 1000;
+	mixing_output.setAllMinValues(MIN_VALUE);
+	mixing_output.setAllMaxValues(MAX_VALUE);
+	mixing_output.setAllFailsafeValues(UINT16_MAX); // 使用各自函数的默认 failsafe，尾电机应回退 DIS。
+	mixing_output.updateSubscriptions(false);
+
+	uORB::Publication<hydro_fold_setpoint_s> fold_pub{ORB_ID(hydro_fold_setpoint)};
+	hydro_fold_setpoint_s fold{};
+	fold.active = true;
+	fold.wing_fold = 0.2f;
+	fold.hydrofoil_fold = -0.2f;
+
+	for (int state = 0; state < 3; ++state) {
+		// state 0=未解锁，1=仅预解锁，2=解锁；电机不得跟随任何其它执行器指令。
+		fold.timestamp = hrt_absolute_time();
+		fold_pub.publish(fold);
+		test_module.sendMotors({1.f, 1.f, 1.f});
+		test_module.sendServos({1.f, 1.f, 1.f});
+		test_module.sendActuatorArmed(state == 2, false, false, state == 1);
+		mixing_output.update();
+		EXPECT_EQ(test_module.outputs[0], 1000);
+		EXPECT_EQ(test_module.outputs[1], state == 0 ? 1500 : 1600);
+		EXPECT_EQ(test_module.outputs[2], state == 0 ? 1500 : 1400);
+	}
+
+	test_module.sendActuatorArmed(true, true);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], 1000);
+
+	test_module.sendActuatorArmed(true, false, true);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], 1000);
+	test_module.sendActuatorArmed(false);
+	mixing_output.update();
+
+	FunctionHydroTailMotor provider;
+	EXPECT_FALSE(provider.allowPrearmControl());
+	EXPECT_TRUE(isnan(provider.value(OutputFunction::Hydro_Tail_Motor)));
+}
+
+/** 功能：验证尾电机测试油门 0/0.5/1 对应 MIN/中点/MAX，异常命令回退停机而非半油门。
+ * 输入输出参数：由 GTest 提供测试环境；输出为断言结果。
+ * 用法：运行 functional-mixer_module_tests；仅走测试覆盖路径，不增加正常控制源。
+ */
+TEST_F(MixerModuleTest, HydroTailMotorTestThrottleRange)
+{
+	OutputModuleTest test_module;
+	test_module.configureFunctions({(int)OutputFunction::Hydro_Tail_Motor});
+	MixingOutput mixing_output{PARAM_PREFIX, MAX_NUM_OUTPUTS, test_module, MixingOutput::SchedulingPolicy::Disabled, false, false};
+	mixing_output.setAllDisarmedValues(DISARMED_VALUE); // 与 MIN 区分，验证无效值确实回退 DIS。
+	mixing_output.setAllMinValues(MIN_VALUE);
+	mixing_output.setAllMaxValues(MAX_VALUE);
+	test_module.sendActuatorArmed(false);
+	mixing_output.updateSubscriptions(false);
+	mixing_output.update();
+
+	const float throttle[] {0.f, 0.25f, 0.5f, 1.f, NAN, INFINITY, -INFINITY, -0.01f, 1.01f};
+	const uint16_t expected[] {1000, 1250, 1500, 2000, DISARMED_VALUE, DISARMED_VALUE, DISARMED_VALUE,
+				   DISARMED_VALUE, DISARMED_VALUE
+				  };
+
+	for (unsigned i = 0; i < sizeof(throttle) / sizeof(throttle[0]); ++i) {
+		test_module.sendActuatorMotorTest((int)OutputFunction::Hydro_Tail_Motor, throttle[i], false, 3000);
+		mixing_output.update();
+		EXPECT_EQ(test_module.outputs[0], expected[i]) << "test index " << i;
+	}
+
+	test_module.sendActuatorMotorTest((int)OutputFunction::Hydro_Tail_Motor, 0.f, true);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], DISARMED_VALUE);
+}
+
+/** 功能：验证尾电机测试释放、超时、解锁和安全门控都不能留下测试油门。
+ * 输入输出参数：由 GTest 提供测试环境；输出为断言结果。
+ * 用法：运行 functional-mixer_module_tests；覆盖 MixingOutput/ActuatorTest 软件链路，不等同实机测试。
+ */
+TEST_F(MixerModuleTest, HydroTailMotorTestSafetyAndTimeout)
+{
+	OutputModuleTest test_module;
+	test_module.configureFunctions({(int)OutputFunction::Hydro_Tail_Motor});
+	MixingOutput mixing_output{PARAM_PREFIX, MAX_NUM_OUTPUTS, test_module, MixingOutput::SchedulingPolicy::Disabled, false, false};
+	mixing_output.setAllDisarmedValues(DISARMED_VALUE);
+	mixing_output.setAllFailsafeValues(UINT16_MAX);
+	mixing_output.setAllMinValues(MIN_VALUE);
+	mixing_output.setAllMaxValues(MAX_VALUE);
+	test_module.sendActuatorArmed(false);
+	mixing_output.updateSubscriptions(false);
+	mixing_output.update();
+
+	test_module.sendActuatorMotorTest((int)OutputFunction::Hydro_Tail_Motor, 0.5f, false, 20);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], 1500);
+	px4_usleep(30000);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], DISARMED_VALUE);
+
+	test_module.sendActuatorMotorTest((int)OutputFunction::Hydro_Tail_Motor, 0.5f, false, 3000);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], 1500);
+	test_module.sendActuatorArmed(true);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], DISARMED_VALUE); // 已解锁时，测试指令不得覆盖正常停机接口。
+
+	test_module.sendActuatorArmed(false, true);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], DISARMED_VALUE);
+	test_module.sendActuatorArmed(false, false, true);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], DISARMED_VALUE);
+	test_module.sendActuatorMotorTest((int)OutputFunction::Hydro_Tail_Motor, 0.f, true);
+	test_module.sendActuatorArmed(false);
+	mixing_output.update();
+	EXPECT_EQ(test_module.outputs[0], DISARMED_VALUE);
+}
+
 TEST_F(MixerModuleTest, prearm)
 {
 	OutputModuleTest test_module;
@@ -479,6 +629,70 @@ public:
 	{};
 	uint16_t output_limit_calc_single(int i, float value) const { return MixingOutput::output_limit_calc_single(i, value); }
 };
+
+/** 功能：模拟 MAIN2，验证参数通知经父模块传播后连续 MIN/MAX 修改更新缓存和脉宽映射。
+ * 输入输出参数：由 GTest 提供测试环境；断言结果为输出。
+ * 用法：运行 functional-mixer_module_tests；只覆盖软件链路，不等同于 PX4IO 板上复现。
+ */
+TEST_F(MixerModuleTest, LiveRangeParameterUpdates)
+{
+	OutputModuleTest test_module;
+	// SITL 的 PWM_MAIN 仅有仿真功能映射，故使用仅测试构建启用的独立脉宽参数组。
+	const param_t min_handle = param_find("MIX_TEST_MIN2");
+	const param_t max_handle = param_find("MIX_TEST_MAX2");
+	const param_t reverse_handle = param_find("MIX_TEST_REV");
+	ASSERT_NE(min_handle, PARAM_INVALID);
+	ASSERT_NE(max_handle, PARAM_INVALID);
+	ASSERT_NE(reverse_handle, PARAM_INVALID);
+	int32_t saved_min = 0;
+	int32_t saved_max = 0;
+	int32_t saved_reverse = 0;
+	ASSERT_EQ(param_get(min_handle, &saved_min), 0);
+	ASSERT_EQ(param_get(max_handle, &saved_max), 0);
+	ASSERT_EQ(param_get(reverse_handle, &saved_reverse), 0);
+
+	int32_t minimum = 1400;
+	int32_t maximum = 1600;
+	const int32_t reverse = 0;
+	EXPECT_EQ(param_set(min_handle, &minimum), 0);
+	EXPECT_EQ(param_set(max_handle, &maximum), 0);
+	EXPECT_EQ(param_set(reverse_handle, &reverse), 0);
+	TestMixingOutput mixing_output{"MIX_TEST", MAX_NUM_OUTPUTS, test_module,
+				       MixingOutput::SchedulingPolicy::Disabled, false, false};
+	// 初值可能等于默认值，此时 param_set 不发布通知；显式建立可消费的基线通知。
+	param_notify_changes();
+	EXPECT_TRUE(test_module.processParameterUpdate());
+	EXPECT_FALSE(test_module.processParameterUpdate());
+	EXPECT_EQ(mixing_output.minValue(1), minimum);
+	EXPECT_EQ(mixing_output.maxValue(1), maximum);
+
+	// 刻意不调用 setAllMinValues/MaxValues，保持与 PX4IO 相同的参数句柄更新路径。
+	for (int32_t next_minimum : {1300, 1200, 1201}) {
+		const uint32_t before = mixing_output.parameterUpdateCount();
+		EXPECT_EQ(param_set(min_handle, &next_minimum), 0);
+		EXPECT_EQ(mixing_output.minValue(1), minimum); // 通知未处理前缓存仍为旧值。
+		EXPECT_TRUE(test_module.processParameterUpdate());
+		EXPECT_EQ(mixing_output.parameterUpdateCount(), before + 1);
+		EXPECT_EQ(mixing_output.minValue(1), next_minimum);
+		EXPECT_EQ(mixing_output.output_limit_calc_single(1, -1.f), next_minimum);
+		EXPECT_EQ(mixing_output.output_limit_calc_single(1, 1.f), maximum);
+		EXPECT_EQ(mixing_output.minParamHandle(1), min_handle);
+		minimum = next_minimum;
+	}
+
+	maximum = 1800;
+	EXPECT_EQ(param_set(max_handle, &maximum), 0);
+	EXPECT_TRUE(test_module.processParameterUpdate());
+	EXPECT_EQ(mixing_output.maxValue(1), maximum);
+	EXPECT_EQ(mixing_output.output_limit_calc_single(1, 1.f), maximum);
+	EXPECT_EQ(mixing_output.maxParamHandle(1), max_handle);
+	EXPECT_FALSE(test_module.processParameterUpdate());
+
+	// 恢复全局参数，防止本用例改变其他混控测试的初始条件。
+	EXPECT_EQ(param_set(min_handle, &saved_min), 0);
+	EXPECT_EQ(param_set(max_handle, &saved_max), 0);
+	EXPECT_EQ(param_set(reverse_handle, &saved_reverse), 0);
+}
 
 TEST_F(MixerModuleTest, OutputLimitCalcSingle)
 {

@@ -41,6 +41,8 @@
 #include "functions/FunctionGimbal.hpp"
 #include "functions/FunctionGripper.hpp"
 #include "functions/FunctionLandingGear.hpp"
+#include "functions/FunctionHydroFold.hpp"
+#include "functions/FunctionHydroTailMotor.hpp"
 #include "functions/FunctionLandingGearWheel.hpp"
 #include "functions/FunctionManualRC.hpp"
 #include "functions/FunctionMotors.hpp"
@@ -182,6 +184,12 @@ public:
 	param_t minParamHandle(int index) const { return _param_handles[index].min; }
 	param_t maxParamHandle(int index) const { return _param_handles[index].max; }
 
+	/** 功能：读取已完成的参数刷新次数（包含构造时的首次刷新）。
+	 * 输入输出参数：无输入；返回累计次数。
+	 * 用法：驱动持有其运行锁时读取，仅用于诊断，不触发参数更新。
+	 */
+	uint32_t parameterUpdateCount() const { return _parameter_update_count; }
+
 	/**
 	 * Returns the actual failsafe value taking into account the assigned function
 	 */
@@ -285,6 +293,7 @@ private:
 	const char *const _param_prefix;
 	ParamHandles _param_handles[MAX_ACTUATORS];
 	param_t _param_handle_rev_range{PARAM_INVALID};
+	uint32_t _parameter_update_count{0}; ///< 诊断父模块是否真正调用并完成了本对象的参数刷新。
 	hrt_abstime _lowrate_schedule_interval{300_ms};
 	ActuatorTest _actuator_test{_function_assignment};
 	uint32_t _reversible_mask{0}; ///< per-output bits. If set, the output is configured to be reversible (motors only)

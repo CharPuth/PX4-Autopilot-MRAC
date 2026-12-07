@@ -481,6 +481,14 @@ mixer:
                         # Which output functions this maps to. Must be a name from
                         # output_functions.yaml
                         type: string
+                    function_min:
+                        # Numeric first function for a named, non-uniform function range.
+                        type: integer
+                        min: 0
+                    function_max:
+                        # Numeric last function for a named, non-uniform function range.
+                        type: integer
+                        min: 0
                     actuator_testing_values:
                         type: dict
                         schema:
@@ -540,6 +548,9 @@ mixer:
                                             type: string
                                         group_label:
                                             type: string
+                                        required:
+                                            # Optional geometry-only actuators do not block setup completion.
+                                            type: boolean
                                         count:
                                             # param name or fixed count
                                             oneof:

@@ -60,6 +60,8 @@ static const FunctionProvider all_function_providers[] = {
 	{OutputFunction::Peripheral_via_Actuator_Set1, OutputFunction::Peripheral_via_Actuator_Set6, &FunctionActuatorSet::allocate},
 	{OutputFunction::Landing_Gear, &FunctionLandingGear::allocate},
 	{OutputFunction::Landing_Gear_Wheel, &FunctionLandingGearWheel::allocate},
+	{OutputFunction::Hydro_Wing_Fold, OutputFunction::Hydro_Hydrofoil_Fold, &FunctionHydroFold::allocate},
+	{OutputFunction::Hydro_Tail_Motor, &FunctionHydroTailMotor::allocate},
 	{OutputFunction::Parachute, &FunctionParachute::allocate},
 	{OutputFunction::Gripper, &FunctionGripper::allocate},
 	{OutputFunction::RC_Roll, OutputFunction::RC_AUXMax, &FunctionManualRC::allocate},
@@ -147,6 +149,10 @@ void MixingOutput::printStatus() const
 	}
 }
 
+/** 功能：重新读取输出功能及 MIN/MAX/DIS/FAIL 等参数，并记录完成次数。
+ * 输入输出参数：无；更新本实例的混控缓存。
+ * 用法：构造时及父模块处理参数通知时调用；诊断计数不参与输出决策。
+ */
 void MixingOutput::updateParams()
 {
 	ModuleParams::updateParams();
@@ -197,6 +203,8 @@ void MixingOutput::updateParams()
 	if (function_changed) {
 		_need_function_update = true;
 	}
+
+	++_parameter_update_count;
 }
 
 void MixingOutput::cleanupFunctions()

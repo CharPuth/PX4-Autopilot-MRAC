@@ -48,6 +48,14 @@ static constexpr float TOTAL_THRUST_FACTOR =
 static constexpr hrt_abstime VELOCITY_REFRESH_TIMEOUT =
 	500_ms; ///< 尾翼允许使用的 hydro_velocity 最大消息年龄。
 
+// HY_ALLOCATE_MODE=2 直接写入 actuator_servos 的 1-based torque 通道号，并由 QGC 决定逻辑通道到物理接口的映射。
+static constexpr int32_t MANUAL_TORQUE1_OUTPUT_INDEX = 1;
+static constexpr int32_t MANUAL_TORQUE2_OUTPUT_INDEX = 2;
+static constexpr int32_t MANUAL_TORQUE4_OUTPUT_INDEX = 4;
+static constexpr int32_t MANUAL_TORQUE5_OUTPUT_INDEX = 5;
+static constexpr int32_t MANUAL_TORQUE6_OUTPUT_INDEX = 6;
+static constexpr int32_t MANUAL_TORQUE7_OUTPUT_INDEX = 7;
+
 /**
  * @brief 按参数配置的 1-based 通道号安全写入 actuator_motors。
  *
@@ -76,6 +84,64 @@ static void set_servo_output(actuator_servos_s &msg, int32_t one_based_index, fl
 	if ((one_based_index >= 1) && (one_based_index <= actuator_servos_s::NUM_CONTROLS)) {
 		msg.control[one_based_index - 1] = math::constrain(value, -1.f, 1.f);
 	}
+}
+
+/**
+ * @brief 功能：校验遥控器单通道输入并转换为安全的归一化 torque 指令。
+ * @param manual_input_valid manual_control_setpoint 是否有效。
+ * @param channel_value 遥控器通道原始归一化输入，期望范围 [-1, 1]。
+ * @return 有效且有限时返回限幅后的通道值，否则返回 0。
+ * @usage HY_ALLOCATE_MODE=2 将 roll、pitch、yaw、throttle、aux1 和 aux2 转换为 torque 目标前调用。
+ */
+static float manual_torque_command(bool manual_input_valid, float channel_value)
+{
+	return manual_input_valid && PX4_ISFINITE(channel_value) ?
+	       math::constrain(channel_value, -1.f, 1.f) : 0.f;
+}
+
+/**
+ * @brief 功能：将带有遥控器中位误差的辅助通道量化为三个折叠位置目标。
+ * @param manual_input_valid manual_control_setpoint 是否有效。
+ * @param channel_value aux3 或 aux4 的归一化输入。
+ * @return 输入大于0.5时返回1，小于-0.5时返回-1，其余返回0。
+ * @usage HY_ALLOCATE_MODE=2 生成机翼和水翼折叠舵机目标，保证中位附近的小偏差仍对应PWM 1500。
+ */
+static float manual_three_position_target(bool manual_input_valid, float channel_value)
+{
+	if (!manual_input_valid || !PX4_ISFINITE(channel_value)) {
+		return 0.f;
+	}
+
+	if (channel_value > 0.5f) {
+		return 1.f;
+	}
+
+	if (channel_value < -0.5f) {
+		return -1.f;
+	}
+
+	return 0.f;
+}
+
+/**
+ * @brief 功能：按固定归一化增量将折叠舵机当前指令推进到三位置目标。
+ * @param current_command 当前发布的归一化舵机指令，范围 [-1, 1]。
+ * @param target_command aux3/aux4 选择的目标位置，-1、0、1 分别对应三个定点。
+ * @param command_increment 每次 HydroAllocator 更新允许变化的最大归一化增量。
+ * @return 向目标推进一步后的归一化指令，范围 [-1, 1]。
+ * @usage HY_ALLOCATE_MODE=2 每周期更新PF8/PF9的折叠指令；增量越大，到达目标的周期数越少。
+ */
+static float advance_fold_servo_command(float current_command, float target_command, float command_increment)
+{
+	const float safe_current = PX4_ISFINITE(current_command) ?
+				   math::constrain(current_command, -1.f, 1.f) : 0.f;
+	const float safe_target = PX4_ISFINITE(target_command) ?
+				  math::constrain(target_command, -1.f, 1.f) : 0.f;
+	const float safe_increment = PX4_ISFINITE(command_increment) ?
+				     math::constrain(command_increment, 0.f, 1.f) : 0.f;
+	const float remaining_command = safe_target - safe_current; ///< 本周期前距离目标位置的剩余归一化行程。
+
+	return safe_current + math::constrain(remaining_command, -safe_increment, safe_increment);
 }
 
 /**
@@ -880,6 +946,8 @@ void HydroAllocator::Run()
 					 || (allocate_mode_value == static_cast<int32_t>(AllocationMode::Manual));
 
 	const hrt_abstime now = hrt_absolute_time();
+	hydro_fold_setpoint_s hydro_fold_msg{}; // 独立于8路torque；默认inactive使PF8/PF9停止输出。
+	hydro_fold_msg.timestamp = now;
 	const float configured_thr_max = _param_hy_thr_max.get();
 	// 参数异常时回退到不降额的 1.0，避免损坏的参数值意外关闭推进器。
 	const float thr_max = PX4_ISFINITE(configured_thr_max) ?
@@ -888,6 +956,9 @@ void HydroAllocator::Run()
 	if (!navigation_output_allowed || !allocate_mode_valid) {
 		_legacy_solution_valid = false;
 		_joint_solution_valid = false;
+		// 禁止输出期间物理折叠舵机收到0指令；同步复位内部状态，避免重新进入模式2时跳变。
+		_manual_wing_fold_output = 0.f;
+		_manual_hydrofoil_fold_output = 0.f;
 		actuator_motors_s hydro_motors_msg{0};
 		actuator_servos_s hydro_servos_msg{0};
 
@@ -899,6 +970,7 @@ void HydroAllocator::Run()
 
 		_hydro_motors_pub.publish(hydro_motors_msg);
 		_hydro_servos_pub.publish(hydro_servos_msg);
+		_hydro_fold_pub.publish(hydro_fold_msg);
 
 		ScheduleDelayed(100_ms);
 		perf_end(_loop_perf);
@@ -908,7 +980,7 @@ void HydroAllocator::Run()
 	const AllocationMode allocate_mode = static_cast<AllocationMode>(allocate_mode_value);
 
 	if (allocate_mode == AllocationMode::Manual) {
-		// HY_ALLOCATE_MODE=2 时，无论当前是 STAB 还是 MANUAL，均绕过物理控制分配。
+		// HY_ALLOCATE_MODE=2 时，无论当前是 STAB 还是 MANUAL，均绕过物理控制分配和电机控制。
 		_legacy_solution_valid = false;
 		_joint_solution_valid = false;
 		actuator_motors_s hydro_motors_msg{0};
@@ -918,47 +990,54 @@ void HydroAllocator::Run()
 		hydro_servos_msg.timestamp = now;
 		hydro_servos_msg.timestamp_sample = _manual_control_setpoint.timestamp;
 
-		// 手动直通模式仍保留杆量映射，但同样服从 -0.7 启动门槛，门槛以下禁止 yaw 差动意外启动单侧电机。
-		const bool manual_motor_output_enabled = armed && hydro_control::is_motor_output_enabled(
-					_manual_control_setpoint.valid, _manual_control_setpoint.throttle);
-		const float manual_base_motor = manual_motor_output_enabled ?
-						math::constrain((_manual_control_setpoint.throttle + 1.f) * 0.5f, 0.f, 1.f) : 0.f;
-		// yaw杆产生左右推进器差动：左电机=基础油门+yaw差动，右电机=基础油门-yaw差动。
-		const float manual_delta_motor = (manual_motor_output_enabled && PX4_ISFINITE(_manual_control_setpoint.yaw)) ?
-						 math::constrain(_manual_control_setpoint.yaw, -1.f, 1.f) : 0.f;
-
-
-		const float left_motor = math::constrain(manual_base_motor + manual_delta_motor, 0.f, thr_max);
-		const float right_motor = math::constrain(manual_base_motor - manual_delta_motor, 0.f, thr_max);
-		set_motor_output(hydro_motors_msg, _params.hy_rt_idx[0], left_motor);
-		set_motor_output(hydro_motors_msg, _params.hy_rt_idx[1], right_motor);
+		// 消息零初始化并每周期发布，确保切入模式2后所有电机立即归零，不保留上一次自动分配输出。
 		_hydro_motors_pub.publish(hydro_motors_msg);
 
-		const float wing_max_rad = _param_hy_wing_max_a.get();  // 最大可实现舵角
-		const float wing_lim_rad = _param_hy_wing_lim_a.get();  // 允许的最大舵角
+		const bool manual_input_valid =
+			_manual_control_setpoint.valid; ///< RC 数据整体有效标志；无效时折叠输出停用，其余映射通道归零。
+		const float torque1_command = manual_torque_command(manual_input_valid, _manual_control_setpoint.roll);
+		const float torque2_command = manual_torque_command(manual_input_valid, _manual_control_setpoint.pitch);
+		const float torque4_command = manual_torque_command(manual_input_valid, _manual_control_setpoint.yaw);
+		const float torque5_command = manual_torque_command(manual_input_valid, _manual_control_setpoint.throttle);
+		const float torque6_command = manual_torque_command(manual_input_valid, _manual_control_setpoint.aux1);
+		const float torque7_command = manual_torque_command(manual_input_valid, _manual_control_setpoint.aux2);
+		const float wing_fold_target = manual_three_position_target(manual_input_valid,
+					       _manual_control_setpoint.aux3);
+		const float hydrofoil_fold_target = manual_three_position_target(manual_input_valid,
+						    _manual_control_setpoint.aux4);
 
-		// pitch杆产生左右舵机共同基础舵面；无效输入使用中位 0。
-		const float manual_base_servo = (_manual_control_setpoint.valid && PX4_ISFINITE(_manual_control_setpoint.pitch)) ?
-						math::constrain(_manual_control_setpoint.pitch, -1.f, 1.f) : 0.f;
-		// roll杆产生左右舵机差动：左舵机=基础舵面+roll差动，右舵机=基础舵面-roll差动。
-		const float manual_delta_servo = (_manual_control_setpoint.valid && PX4_ISFINITE(_manual_control_setpoint.roll)) ?
-						 math::constrain(_manual_control_setpoint.roll, -1.f, 1.f) : 0.f;
-		const float left_servo = math::constrain(manual_base_servo + manual_delta_servo, -1.f,
-					 1.f) * wing_lim_rad / wing_max_rad;
-		const float right_servo = math::constrain(manual_base_servo - manual_delta_servo, -1.f,
-					  1.f) * wing_lim_rad / wing_max_rad;
-		const float tail_servo = (_manual_control_setpoint.valid && PX4_ISFINITE(_manual_control_setpoint.aux1)) ?
-					 math::constrain(-_manual_control_setpoint.aux1, -1.f, 1.f) : 0.f;
-		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[0], left_servo);
-		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[1], right_servo);
-		set_servo_output(hydro_servos_msg, _params.hy_sv_idx[2], tail_servo);
+		// aux3/aux4 的 -1、0、1 选择三个定点；MIN/MAX为1000/2000us时0对应1500us，中途由可调增量限制。
+		_manual_wing_fold_output = advance_fold_servo_command(_manual_wing_fold_output, wing_fold_target,
+					   _param_hy_wing_fld_spd.get());
+		_manual_hydrofoil_fold_output = advance_fold_servo_command(_manual_hydrofoil_fold_output,
+						 hydrofoil_fold_target, _param_hy_foil_fld_spd.get());
+
+		// 模式2的Servo3/8暂不分配：NaN使输出框架采用disarmed值，不能误把0位当成折叠中位。
+		hydro_servos_msg.control[2] = NAN; // torque3保留给未来用途，当前不驱动目标舵机。
+		hydro_servos_msg.control[7] = NAN; // torque8保留给未来用途，当前不驱动目标舵机。
+		set_servo_output(hydro_servos_msg, MANUAL_TORQUE1_OUTPUT_INDEX, torque1_command);
+		set_servo_output(hydro_servos_msg, MANUAL_TORQUE2_OUTPUT_INDEX, torque2_command);
+		set_servo_output(hydro_servos_msg, MANUAL_TORQUE4_OUTPUT_INDEX, torque4_command);
+		set_servo_output(hydro_servos_msg, MANUAL_TORQUE5_OUTPUT_INDEX, torque5_command);
+		set_servo_output(hydro_servos_msg, MANUAL_TORQUE6_OUTPUT_INDEX, torque6_command);
+		set_servo_output(hydro_servos_msg, MANUAL_TORQUE7_OUTPUT_INDEX, torque7_command);
 
 		_hydro_servos_pub.publish(hydro_servos_msg);
+		// 仅在手动输入有效时允许PF8/PF9接收折叠位置；0为中位，速度仍由HY_*_FLD_SPD限幅。
+		hydro_fold_msg.active = manual_input_valid;
+		hydro_fold_msg.wing_fold = _manual_wing_fold_output;
+		hydro_fold_msg.hydrofoil_fold = _manual_hydrofoil_fold_output;
+		_hydro_fold_pub.publish(hydro_fold_msg);
 
 		ScheduleDelayed(100_ms);
 		perf_end(_loop_perf);
 		return;
 	}
+
+	// 模式0/1关闭PF8/PF9折叠输出；复位状态，下次进入模式2从0位平滑起步。
+	_manual_wing_fold_output = 0.f;
+	_manual_hydrofoil_fold_output = 0.f;
+	_hydro_fold_pub.publish(hydro_fold_msg);
 
 	// 话题：vehicle_attitude
 	// 来源：估计器姿态输出。

@@ -48,6 +48,8 @@ px4_add_library(mixer_module
 	functions/FunctionConstantMax.hpp
 	functions/FunctionConstantMin.hpp
 	functions/FunctionGimbal.hpp
+	functions/FunctionHydroFold.hpp
+	functions/FunctionHydroTailMotor.hpp
 	functions/FunctionLandingGear.hpp
 	functions/FunctionManualRC.hpp
 	functions/FunctionMotors.hpp
@@ -63,5 +65,10 @@ px4_add_library(mixer_module
 add_dependencies(mixer_module output_functions_header)
 target_compile_options(mixer_module PRIVATE ${MAX_CUSTOM_OPT_LEVEL})
 target_include_directories(mixer_module PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+
+if(BUILD_TESTING)
+	# SITL simulation outputs lack PWM MIN/MAX parameters. Add isolated test parameters only to test builds.
+	set_property(GLOBAL APPEND PROPERTY PX4_MODULE_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/test)
+endif()
 
 px4_add_functional_gtest(SRC mixer_module_tests.cpp LINKLIBS mixer_module)

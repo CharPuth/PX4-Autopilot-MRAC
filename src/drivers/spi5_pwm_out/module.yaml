@@ -1,0 +1,21 @@
+module_name: SPI5 Hardware PWM Output
+actuator_output:
+  output_groups:
+    - param_prefix: SP5PWM
+      channel_label: 'PF7/8/9'
+      standard_params:
+        disarmed: { min: 0, max: 2500, default: 0 }
+        min: { min: 500, max: 1500, default: 1000 }
+        max: { min: 1500, max: 2500, default: 2000 }
+        failsafe: { min: 0, max: 2500 }
+      num_channels: 3
+parameters:
+  - group: Actuator Outputs
+    definitions:
+      SP5PWM_EN:
+        description:
+          short: Enable SPI5 connector hardware PWM on next boot
+          long: Three separate timer outputs on PF7, PF8 and PF9, each at 330 Hz.
+        type: boolean
+        default: 1
+        reboot_required: true

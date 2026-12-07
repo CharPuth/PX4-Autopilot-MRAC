@@ -42,6 +42,12 @@ configure_file(${PX4_SOURCE_DIR}/platforms/nuttx/NuttX/Make.defs.in ${CMAKE_CURR
 
 set(EXTRA_NUTTX_CONFIG_FILE ${CMAKE_CURRENT_BINARY_DIR}/extra_config_options)
 file(WRITE ${EXTRA_NUTTX_CONFIG_FILE} "")
+if(CONFIG_DRIVERS_SPI5_PWM_OUT)
+	# PF7/PF8/PF9 belong exclusively to the hardware PWM driver in this board build.
+	# TIM11 is also removed from NuttX's generic timer driver to avoid double ownership.
+	file(APPEND ${EXTRA_NUTTX_CONFIG_FILE} "# CONFIG_STM32F7_SPI5 is not set\n")
+	file(APPEND ${EXTRA_NUTTX_CONFIG_FILE} "# CONFIG_STM32F7_TIM11 is not set\n")
+endif()
 if(DEFINED ENV{PX4_EXTRA_NUTTX_CONFIG})
 	message(STATUS "Adding extra nuttx config: $ENV{PX4_EXTRA_NUTTX_CONFIG}")
 	# Allow to specify extra options via 'export PX4_EXTRA_NUTTX_CONFIG="CONFIG_xy=y;CONFIG_z=y"'

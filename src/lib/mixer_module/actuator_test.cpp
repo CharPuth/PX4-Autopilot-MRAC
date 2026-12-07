@@ -43,6 +43,10 @@ ActuatorTest::ActuatorTest(const OutputFunction function_assignments[MAX_ACTUATO
 	reset();
 }
 
+/** 功能：读取执行器测试命令，转换各输出类型的数值并维护测试超时。
+ * 输入输出参数：num_outputs 为物理输出数量；thrust_curve 为标准 Motor 的推力曲线系数；无返回值。
+ * 用法：由 MixingOutput 周期调用；是否允许覆盖输出仍由解锁、故障和 lockdown 门控决定。
+ */
 void ActuatorTest::update(int num_outputs, float thrust_curve)
 {
 	const hrt_abstime now = hrt_absolute_time();
@@ -81,6 +85,13 @@ void ActuatorTest::update(int num_outputs, float thrust_curve)
 						_actuator_motors_sub.copy(&motors);
 						int motor_idx = actuator_test.function - (int)OutputFunction::Motor1;
 						FunctionMotors::updateValues(motors.reversible_flags >> motor_idx, thrust_curve, &value, 1);
+					}
+
+					if (actuator_test.function == (int)OutputFunction::Hydro_Tail_Motor) {
+						// 独立单向电调的测试输入是直接油门 [0,1]，不借用 MotorN，也不应用推力曲线。
+						// 混控内部使用 [-1,1]；不转换会让滑条 0 变成 1500 us（半油门）。
+						// 非有限值和越界命令回退 DIS，不能把异常测试值变成有效油门。
+						value = (PX4_ISFINITE(value) && value >= 0.f && value <= 1.f) ? value * 2.f - 1.f : NAN;
 					}
 
 					// handle servos: add trim

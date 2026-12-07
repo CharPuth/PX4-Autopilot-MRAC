@@ -35,6 +35,9 @@
 #include <drivers/drv_sensor.h>
 #include <nuttx/spi/spi.h>
 
+/* The SPI5-PWM board build removes SPI5 from NuttX, so it must not appear in
+ * the PX4 bus table either; PF7/PF8/PF9 are then owned only by TIM11/13/14.
+ */
 constexpr px4_spi_bus_all_hw_t px4_spi_buses_all_hw[BOARD_NUM_SPI_CFG_HW_VERSIONS] = {
 	initSPIHWVersion(V500, {
 		initSPIBus(SPI::Bus::SPI1, {
@@ -49,11 +52,13 @@ constexpr px4_spi_bus_all_hw_t px4_spi_buses_all_hw[BOARD_NUM_SPI_CFG_HW_VERSION
 		initSPIBus(SPI::Bus::SPI4, {
 			initSPIDevice(DRV_BARO_DEVTYPE_MS5611, SPI::CS{GPIO::PortF, GPIO::Pin10}),
 		}),
+		#if !defined(CONFIG_DRIVERS_SPI5_PWM_OUT)
 		initSPIBusExternal(SPI::Bus::SPI5, {
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin4}, SPI::DRDY{GPIO::PortD, GPIO::Pin15}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin10}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin11})
 		}),
+		#endif
 		initSPIBusExternal(SPI::Bus::SPI6, {
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin6}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin7}),
@@ -74,11 +79,13 @@ constexpr px4_spi_bus_all_hw_t px4_spi_buses_all_hw[BOARD_NUM_SPI_CFG_HW_VERSION
 		initSPIBus(SPI::Bus::SPI4, {
 			initSPIDevice(DRV_BARO_DEVTYPE_MS5611, SPI::CS{GPIO::PortF, GPIO::Pin10}),
 		}),
+		#if !defined(CONFIG_DRIVERS_SPI5_PWM_OUT)
 		initSPIBusExternal(SPI::Bus::SPI5, {
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin4}, SPI::DRDY{GPIO::PortD, GPIO::Pin15}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin10}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin11})
 		}),
+		#endif
 		initSPIBusExternal(SPI::Bus::SPI6, {
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin6}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin7}),
@@ -99,11 +106,13 @@ constexpr px4_spi_bus_all_hw_t px4_spi_buses_all_hw[BOARD_NUM_SPI_CFG_HW_VERSION
 		initSPIBus(SPI::Bus::SPI4, {
 			initSPIDevice(DRV_BARO_DEVTYPE_MS5611, SPI::CS{GPIO::PortF, GPIO::Pin10}),
 		}),
+		#if !defined(CONFIG_DRIVERS_SPI5_PWM_OUT)
 		initSPIBusExternal(SPI::Bus::SPI5, {
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin4}, SPI::DRDY{GPIO::PortD, GPIO::Pin15}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin10}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin11})
 		}),
+		#endif
 		initSPIBusExternal(SPI::Bus::SPI6, {
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin6}),
 			initSPIConfigExternal(SPI::CS{GPIO::PortI, GPIO::Pin7}),

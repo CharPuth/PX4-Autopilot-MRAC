@@ -158,6 +158,7 @@ public:
 
 private:
 	void Run() override;
+	int print_param_debug();
 
 	void updateDisarmed();
 	void updateFailsafe();
@@ -200,6 +201,18 @@ private:
 	uORB::Subscription	_t_vehicle_status{ORB_ID(vehicle_status)};		///< vehicle status topic
 
 	uORB::SubscriptionInterval _parameter_update_sub{ORB_ID(parameter_update), 1_s};
+
+	// 只记录参数刷新链路，不改变订阅、解锁门控或 PWM；由 _lock 保护运行期读写。
+	struct ParameterUpdateDiagnostics {
+		uint32_t run_count{0}; ///< Run 执行次数，用于确认驱动仍在调度。
+		uint32_t check_count{0}; ///< 通过混控 armed 门控、可以检查通知的次数。
+		uint32_t copy_count{0}; ///< 成功读取参数通知的次数，不等同于消息 instance。
+		uint32_t copy_fail_count{0}; ///< 读取失败次数；启动时尚无通知也可能计入。
+		uint32_t refresh_count{0}; ///< update_params 完成次数，含 init 和强制刷新。
+		uint32_t notification_instance{0}; ///< 本驱动最后实际读到的消息 instance。
+		hrt_abstime notification_timestamp{0}; ///< 最后实际读到的通知发布时间。
+		hrt_abstime last_refresh{0}; ///< 本驱动最后完成参数刷新的时间。
+	} _param_debug;
 
 	hrt_abstime             _last_status_publish{0};
 
@@ -506,6 +519,10 @@ void PX4IO::updateFailsafe()
 	io_reg_set(PX4IO_PAGE_FAILSAFE_PWM, 0, values, _max_actuators);
 }
 
+/** 功能：执行 IO 通信、混控和参数通知处理，并累计只读诊断计数。
+ * 输入输出参数：无；更新驱动及 IO 状态。
+ * 用法：由工作队列调用；保留原有未解锁参数刷新门控，不在循环内打印诊断。
+ */
 void PX4IO::Run()
 {
 	if (should_exit()) {
@@ -517,6 +534,7 @@ void PX4IO::Run()
 	}
 
 	SmartLock lock_guard(_lock);
+	++_param_debug.run_count;
 
 	perf_begin(_cycle_perf);
 	perf_count(_interval_perf);
@@ -543,6 +561,8 @@ void PX4IO::Run()
 	}
 
 	if (!_mixing_output.armed().armed) {
+		++_param_debug.check_count;
+
 		/* vehicle command */
 		if (_t_vehicle_command.updated()) {
 			vehicle_command_s cmd{};
@@ -586,8 +606,16 @@ void PX4IO::Run()
 		// check for parameter updates
 		if (_parameter_update_sub.updated() || _param_update_force) {
 			// clear update
-			parameter_update_s pupdate;
-			_parameter_update_sub.copy(&pupdate);
+			parameter_update_s pupdate{};
+
+			if (_parameter_update_sub.copy(&pupdate)) {
+				++_param_debug.copy_count;
+				_param_debug.notification_instance = pupdate.instance;
+				_param_debug.notification_timestamp = pupdate.timestamp;
+
+			} else {
+				++_param_debug.copy_fail_count;
+			}
 
 			_param_update_force = false;
 
@@ -683,6 +711,10 @@ void PX4IO::updateTimerRateGroups()
 	}
 }
 
+/** 功能：刷新驱动和子混控参数，并同步允许更新的 IO 配置。
+ * 输入输出参数：无；更新缓存及诊断完成次数/时间。
+ * 用法：init 或 Run 的参数更新分支调用；不因诊断增加额外刷新。
+ */
 void PX4IO::update_params()
 {
 	uint32_t previously_set_functions = 0;
@@ -753,6 +785,9 @@ void PX4IO::update_params()
 		updateFailsafe();
 		updateDisarmed();
 	}
+
+	++_param_debug.refresh_count;
+	_param_debug.last_refresh = hrt_absolute_time();
 }
 
 void PX4IO::answer_command(const vehicle_command_s &cmd, uint8_t result)
@@ -1224,6 +1259,86 @@ int PX4IO::io_reg_modify(uint8_t page, uint8_t offset, uint16_t clearbits, uint1
 	return io_reg_set(page, offset, value);
 }
 
+/** 功能：只读检查通知接收、父子参数刷新和 MAIN2 的参数句柄/缓存。
+ * 输入输出参数：无输入；打印诊断信息，返回 PX4_OK。
+ * 用法：执行 px4io param_debug；修改参数前后各执行一次比较计数。
+ * 不读取/清除 IO 报警，不消费驱动订阅，不强制刷新，不写参数或 PWM。
+ */
+int PX4IO::print_param_debug()
+{
+	// 独立订阅只观察最新通知；绝不能借用驱动订阅 copy，否则会吃掉待处理通知。
+	uORB::Subscription latest_sub{ORB_ID(parameter_update)};
+	parameter_update_s latest{};
+	const bool latest_valid = latest_sub.copy(&latest);
+	ParameterUpdateDiagnostics snapshot{};
+	actuator_armed_s mixer_armed{};
+	uint32_t mixer_refreshes = 0;
+	unsigned generation = 0;
+	uint32_t interval_us = 0;
+	hrt_abstime subscription_last_update = 0; // 限频用时间戳，不是消息的发布时间。
+	uint8_t instance = 0;
+	bool subscription_valid = false;
+	bool force_update = false;
+	orb_id_t topic = nullptr;
+
+	// 两项分别对应 MAIN2 的 MIN 和 MAX；释放互斥锁后再读取参数存储，避免延长驱动锁占用。
+	param_t handles[2] {PARAM_INVALID, PARAM_INVALID};
+	uint16_t cached[2] {};
+
+	{
+		SmartLock lock_guard(_lock);
+		snapshot = _param_debug;
+		mixer_armed = _mixing_output.armed();
+		mixer_refreshes = _mixing_output.parameterUpdateCount();
+		generation = _parameter_update_sub.get_last_generation();
+		interval_us = _parameter_update_sub.get_interval_us();
+		subscription_last_update = _parameter_update_sub.get_last_update();
+		instance = _parameter_update_sub.get_instance();
+		subscription_valid = _parameter_update_sub.valid();
+		topic = _parameter_update_sub.get_topic();
+		force_update = _param_update_force;
+		handles[0] = _mixing_output.minParamHandle(1);
+		handles[1] = _mixing_output.maxParamHandle(1);
+		cached[0] = _mixing_output.minValue(1);
+		cached[1] = _mixing_output.maxValue(1);
+	}
+
+	// 串口打印可能阻塞；离开驱动锁后打印，避免打印期间阻塞正常 IO 输出。
+	PX4_INFO("param_debug v2 (read-only, interval fix), time=%" PRIu64, hrt_absolute_time());
+	PX4_INFO("run=%" PRIu32 " checks=%" PRIu32 " copies=%" PRIu32 " copy_fail=%" PRIu32,
+		 snapshot.run_count, snapshot.check_count, snapshot.copy_count, snapshot.copy_fail_count);
+	PX4_INFO("driver_refresh=%" PRIu32 " mixer_refresh=%" PRIu32 " last_refresh=%" PRIu64,
+		 snapshot.refresh_count, mixer_refreshes, snapshot.last_refresh);
+	PX4_INFO("mixer armed=%d prearmed=%d timestamp=%" PRIu64 " force_update=%d",
+		 (int)mixer_armed.armed, (int)mixer_armed.prearmed, mixer_armed.timestamp, (int)force_update);
+	PX4_INFO("sub valid=%d topic=%s instance=%u generation=%u interval_us=%" PRIu32,
+		 (int)subscription_valid, topic ? topic->o_name : "<invalid>", (unsigned)instance, generation, interval_us);
+	PX4_INFO("sub last_update=%" PRIu64 " elapsed_us=%" PRIu64,
+		 subscription_last_update, hrt_elapsed_time(&subscription_last_update));
+	PX4_INFO("received instance=%" PRIu32 " timestamp=%" PRIu64,
+		 snapshot.notification_instance, snapshot.notification_timestamp);
+	PX4_INFO("latest valid=%d instance=%" PRIu32 " timestamp=%" PRIu64,
+		 (int)latest_valid, latest.instance, latest.timestamp);
+
+	const char *names[] {"PWM_MAIN_MIN2", "PWM_MAIN_MAX2"};
+
+	for (unsigned i = 0; i < 2; ++i) {
+		// 按名称重新查找作为对照，不修改/修复混控原句柄；错误时 value 无效，必须看 rc。
+		const param_t expected_handle = param_find_no_notification(names[i]);
+		const char *cached_name = param_name(handles[i]);
+		int32_t stored_value = 0;
+		int32_t handle_value = 0;
+		const int stored_ret = param_get(expected_handle, &stored_value);
+		const int handle_ret = param_get(handles[i], &handle_value);
+		PX4_INFO("%s expected_handle=%u rc=%d value=%" PRId32,
+			 names[i], (unsigned)expected_handle, stored_ret, stored_value);
+		PX4_INFO("cached_handle=%u name=%s rc=%d value=%" PRId32 " mixer_cache=%u",
+			 (unsigned)handles[i], cached_name ? cached_name : "<invalid>", handle_ret, handle_value, (unsigned)cached[i]);
+	}
+
+	return PX4_OK;
+}
+
 int PX4IO::print_status()
 {
 	/* basic configuration */
@@ -1544,9 +1659,22 @@ int PX4IO::task_spawn(int argc, char *argv[])
 	return PX4_ERROR;
 }
 
+/** 功能：分发 PX4IO 自定义命令，包括只读参数诊断。
+ * 输入输出参数：argc/argv 为命令及参数；返回命令退出码。
+ * 用法：由 ModuleBase 调用，param_debug 必须在驱动运行时执行。
+ */
 int PX4IO::custom_command(int argc, char *argv[])
 {
 	const char *verb = argv[0];
+
+	if (!strcmp(verb, "param_debug")) {
+		if (!is_running()) {
+			PX4_ERR("io must be running");
+			return PX4_ERROR;
+		}
+
+		return get_instance()->print_param_debug();
+	}
 
 	if (!strcmp(verb, "supported")) {
 		return 0;
@@ -1720,6 +1848,10 @@ int PX4IO::custom_command(int argc, char *argv[])
 	return print_usage("unknown command");
 }
 
+/** 功能：打印 PX4IO 命令说明。
+ * 输入输出参数：reason 为可选错误信息；返回 0。
+ * 用法：help 或未知命令调用；param_debug 不会更改参数或输出。
+ */
 int PX4IO::print_usage(const char *reason)
 {
 	if (reason) {
@@ -1734,6 +1866,7 @@ Output driver communicating with the IO co-processor.
 
 	PRINT_MODULE_USAGE_NAME("px4io", "driver");
 	PRINT_MODULE_USAGE_COMMAND("start");
+	PRINT_MODULE_USAGE_COMMAND_DESCR("param_debug", "Read-only parameter update and MAIN2 range diagnostics");
 
 	PRINT_MODULE_USAGE_COMMAND_DESCR("checkcrc", "Check CRC for a firmware file against current code on IO");
 	PRINT_MODULE_USAGE_ARG("<filename>", "Firmware file", false);

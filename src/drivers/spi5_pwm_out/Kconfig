@@ -1,0 +1,6 @@
+menuconfig DRIVERS_SPI5_PWM_OUT
+	bool "spi5_pwm_out"
+	default n
+	---help---
+		Enable three independent 330 Hz hardware PWM outputs for servos or PWM ESCs on
+		CUAV V5+ external SPI5 signal pins PF7, PF8 and PF9.

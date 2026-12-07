@@ -260,6 +260,7 @@ set(msg_files
 	HydroDepthMracDebug.msg
 	HydroDepthControlMessage.msg
 	HydroExperimentData.msg
+	HydroFoldSetpoint.msg
 	HydroMocap.msg
 	HydroVelocity.msg
 	WaterLevel.msg

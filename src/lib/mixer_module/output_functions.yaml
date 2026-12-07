@@ -38,6 +38,12 @@ functions:
 
     Landing_Gear_Wheel: 440
 
+    # Dedicated SPI5 connector fold servos; do not reuse Servo3/Servo8.
+    Hydro_Wing_Fold: 450
+    Hydro_Hydrofoil_Fold: 451
+    # Independent unidirectional tail ESC on PF7; normal control is not connected yet.
+    Hydro_Tail_Motor: 452
+
     # Add your own here:
     #MyCustomFunction: 10000
 

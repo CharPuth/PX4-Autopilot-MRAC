@@ -664,6 +664,22 @@ mixer:
                 label: 'Slew Rate'
                 index_offset: 0
                 advanced: true
+        hydro_fold:
+            # Keep function labels 450/451 while giving both servo-like test centering.
+            function_min: 450
+            function_max: 451
+            actuator_testing_values:
+                min: -1
+                max: 1
+                default: 0
+        hydro_tail_motor:
+            # Dedicated PF7 ESC: test zero is low throttle, not the servo midpoint.
+            function_min: 452
+            function_max: 452
+            actuator_testing_values:
+                min: 0
+                max: 1
+                default_is_nan: true
         DEFAULT:
             actuator_testing_values:
                 min: -1
@@ -1169,6 +1185,16 @@ mixer:
                             label: 'Tilt Direction'
                           - name: 'CA_SV_TL${i}_CT'
                             label: 'Use for Control'
+
+                  - actuator_type: 'hydro_fold'
+                    group_label: 'Hydro Fold'
+                    count: 2
+                    required: false
+
+                  - actuator_type: 'hydro_tail_motor'
+                    group_label: 'Hydro Tail Motor'
+                    count: 1
+                    required: false
 
             10: # Helicopter (tail ESC)
                 actuators:

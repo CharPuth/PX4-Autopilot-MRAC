@@ -112,3 +112,9 @@ if(PX4_TESTING)
 endif()
 
 px4_add_functional_gtest(SRC uORBMessageFieldsTest.cpp LINKLIBS uORB)
+
+# GNU ld wrapping supplies a deterministic HRT clock only to this Linux host test executable.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	px4_add_functional_gtest(SRC SubscriptionIntervalTest.cpp LINKLIBS uORB)
+	set_property(TARGET functional-SubscriptionInterval APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--wrap=hrt_absolute_time")
+endif()
