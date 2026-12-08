@@ -1,0 +1,6 @@
+menuconfig DRIVERS_DIFF_PRESSURE
+	bool "Eight-channel pressure array"
+	default n
+	---help---
+		Enable the eight-sensor pressure array connected through an I2C
+		multiplexer at address 0x70. Each sensor uses address 0x5C.
